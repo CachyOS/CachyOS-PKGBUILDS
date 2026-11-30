@@ -9,12 +9,18 @@ url='https://github.com/noctalia-dev/xdg-desktop-portal-umbriel'
 license=('MIT')
 depends=(
   'cairo'
+  'fontconfig'
+  'freetype2'
   'gcc-libs'
+  'glib2'
   'glibc'
-  'gtk4'
+  'harfbuzz'
   'libdrm'
+  'libglvnd'
   'libpipewire'
+  'libxkbcommon'
   'mesa'
+  'pango'
   'sdbus-cpp'
   'tomlplusplus'
   'wayland'
@@ -26,6 +32,7 @@ makedepends=(
   'ninja'
   'nlohmann-json'
   'pkgconf'
+  'stb'
   'wayland-protocols'
 )
 optdepends=(
@@ -48,7 +55,7 @@ build() {
   arch-meson "$srcdir/xdg-desktop-portal-umbriel" \
     "$srcdir/xdg-desktop-portal-umbriel/build" \
     -Db_ndebug=true \
-    -Dpicker=enabled \
+    -Dpicker=true \
     -Dtests=false
   meson compile -C "$srcdir/xdg-desktop-portal-umbriel/build"
 }
