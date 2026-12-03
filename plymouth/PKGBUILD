@@ -7,7 +7,7 @@
 
 pkgname=plymouth
 pkgver=26.134.222
-pkgrel=4
+pkgrel=6
 pkgdesc='Graphical boot splash screen'
 arch=(x86_64)
 url='https://www.freedesktop.org/wiki/Software/Plymouth/'
@@ -50,6 +50,7 @@ source=(
   plymouth-shutdown.initcpio_install
   50-plymouth.conf
   386.patch
+  524.patch
   Stop-waiting-for-new-device-on-plymouth-quit.patch
 )
 b2sums=(
@@ -60,6 +61,7 @@ b2sums=(
     '15b3dd628ac05659f0ea7128b873a00263aa45ef8964a2bd985c3c9bcd8df86dfcd204fd572a68cfae0d2087b4ae46224a2799e23dee1cb25fc59dbebfae22ee'
     '5ab47942d222c311b495d056f24bdd9d08438162fef1ca6e51982fc00018acbf0c31e4c61164b40950fe2511e17ba2a4635894d145d83a9b349e5a8a83f8c026'
     '340a728dd8576eac152d9a692492506444c0386fdb8c6964b286e81ff2c1fbdd79048e309da14e08188124ea927e5f6771b846d9adf9df9fa9c6cab832db94af'
+    '63c9fcae9177057ecb7aec5892ccdc7beb485d556f6ebbfeab4775b34f288cd5ab5b5a0f92342718b58f7072dd45844ca286978fb0a3ebd1d97b09bc068153af'
     '57cfd3d79ddc44bce75099edc6f0972460c45f699a6b5229d35c9e871fadc325ccba354814a437b80e11cac0a06be979920685a3e8f7c28832bb58f05150834b'
 )
 
@@ -83,6 +85,10 @@ prepare() {
   # plugins: Restore device name after failed attempt
   # https://gitlab.freedesktop.org/plymouth/plymouth/-/merge_requests/386
   patch -Np1 -i "${srcdir}/386.patch"
+
+  # two-step: Don't hang when a display is removed during the end animation
+  # https://gitlab.freedesktop.org/plymouth/plymouth/-/merge_requests/524
+  patch -Np1 -i "${srcdir}/524.patch"
 
   # Fixes: plymouthd does not quit when new DRM devices are probed during end animation
   # https://gitlab.freedesktop.org/plymouth/plymouth/-/work_items/349
