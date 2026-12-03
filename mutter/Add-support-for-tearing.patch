@@ -1,4 +1,4 @@
-From 16c91caf5cb1802ce0e79fd3b862303f31086121 Mon Sep 17 00:00:00 2001
+From 460a9595da01656a22faf24f9312c0b1c4b6dd20 Mon Sep 17 00:00:00 2001
 From: Naveen Kumar <naveen1.kumar@intel.com>
 Date: Mon, 26 May 2025 14:55:01 +0000
 Subject: [PATCH 01/11] build: Bump libdrm requirement to >= 2.4.120
@@ -9,7 +9,7 @@ Signed-off-by: Vasiliy Stelmachenok <ventureo@cachyos.org>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/meson.build b/meson.build
-index cecc3c7bcc..f3186239fe 100644
+index 082d931964..1eab0e0566 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -52,7 +52,7 @@ wayland_protocols_req = '>= 1.48'
@@ -22,10 +22,10 @@ index cecc3c7bcc..f3186239fe 100644
  # screen cast version requirements
  libpipewire_req = '>= 1.6.0'
 -- 
-2.56.0
+2.56.1
 
 
-From da11bdabd1e5ff3f14396bd0c30e825363d24a49 Mon Sep 17 00:00:00 2001
+From 40a87b72c83ff0f2f418d2b593af3852478e7ffa Mon Sep 17 00:00:00 2001
 From: Naveen Kumar <naveen1.kumar@intel.com>
 Date: Thu, 10 Apr 2025 04:27:46 +0000
 Subject: [PATCH 02/11] atomic: Check for atomic tearing capability
@@ -72,7 +72,7 @@ index 564bfb9b1f..717a5f4168 100644
  GList * meta_kms_device_get_connectors (MetaKmsDevice *device);
  
 diff --git a/src/backends/native/meta-kms-impl-device.c b/src/backends/native/meta-kms-impl-device.c
-index 78ac4e06b2..b08d276798 100644
+index 443f6c7891..640793ad93 100644
 --- a/src/backends/native/meta-kms-impl-device.c
 +++ b/src/backends/native/meta-kms-impl-device.c
 @@ -576,6 +576,7 @@ init_caps (MetaKmsImplDevice *impl_device)
@@ -108,10 +108,10 @@ index 57173924fa..9a445a027b 100644
  
  
 -- 
-2.56.0
+2.56.1
 
 
-From 5968751fec112518de0e83cb9239486412958dd7 Mon Sep 17 00:00:00 2001
+From df28f492bc7d93286e0fbdcda354acc0b8ba79f9 Mon Sep 17 00:00:00 2001
 From: Naveen Kumar <naveen1.kumar@intel.com>
 Date: Mon, 14 Oct 2024 08:26:52 +0000
 Subject: [PATCH 03/11] settings: Add experimental feature for tearing
@@ -198,10 +198,10 @@ index e5b49ba57e..602d517f38 100644
    if (!feature)
      {
 diff --git a/src/backends/native/meta-onscreen-native.c b/src/backends/native/meta-onscreen-native.c
-index a3b40df550..cdb63c86de 100644
+index f645a0b06e..edf1263a38 100644
 --- a/src/backends/native/meta-onscreen-native.c
 +++ b/src/backends/native/meta-onscreen-native.c
-@@ -159,6 +159,8 @@ struct _MetaOnscreenNative
+@@ -146,6 +146,8 @@ struct _MetaOnscreenNative
    gboolean vrr_allowed;
    gboolean vrr_enabled;
  
@@ -210,7 +210,7 @@ index a3b40df550..cdb63c86de 100644
    MetaRendererView *view;
  
    GSource *render_source;
-@@ -3777,6 +3779,9 @@ meta_onscreen_native_new (MetaRendererNative *renderer_native,
+@@ -3608,6 +3610,9 @@ meta_onscreen_native_new (MetaRendererNative *renderer_native,
                            int                 height)
  {
    MetaOnscreenNative *onscreen_native;
@@ -220,7 +220,7 @@ index a3b40df550..cdb63c86de 100644
    CoglFramebufferDriverConfig driver_config;
    const MetaOutputInfo *output_info = meta_output_get_info (output);
  
-@@ -3823,6 +3828,10 @@ meta_onscreen_native_new (MetaRendererNative *renderer_native,
+@@ -3654,6 +3659,10 @@ meta_onscreen_native_new (MetaRendererNative *renderer_native,
                            onscreen_native);
      }
  
@@ -232,10 +232,10 @@ index a3b40df550..cdb63c86de 100644
  }
  
 -- 
-2.56.0
+2.56.1
 
 
-From eced51733078b3af5bb8d1adc6f72610ee386443 Mon Sep 17 00:00:00 2001
+From 11272fb1634ff44abb52433f36283317c90121f5 Mon Sep 17 00:00:00 2001
 From: Naveen Kumar <naveen1.kumar@intel.com>
 Date: Mon, 26 May 2025 15:02:14 +0000
 Subject: [PATCH 04/11] wayland: Add support for tearing control protocol
@@ -258,7 +258,7 @@ Signed-off-by: Vasiliy Stelmachenok <ventureo@cachyos.org>
  create mode 100644 src/wayland/meta-wayland-tearing-control.h
 
 diff --git a/src/meson.build b/src/meson.build
-index 60970cefee..01e9359459 100644
+index dc198d9a73..77772d4b08 100644
 --- a/src/meson.build
 +++ b/src/meson.build
 @@ -607,6 +607,8 @@ mutter_sources += [
@@ -270,7 +270,7 @@ index 60970cefee..01e9359459 100644
    'wayland/meta-wayland-text-input.c',
    'wayland/meta-wayland-text-input.h',
    'wayland/meta-wayland-toplevel-drag.c',
-@@ -1027,6 +1029,7 @@ wayland_protocols = [
+@@ -1029,6 +1031,7 @@ wayland_protocols = [
    ['relative-pointer', 'unstable', 1, ],
    ['single-pixel-buffer', 'staging', 1, ],
    ['tablet', 'stable', 2, ],
@@ -301,7 +301,7 @@ index e08cca7f07..704d820751 100644
  
    /* Extension resources. */
 diff --git a/src/wayland/meta-wayland-surface.c b/src/wayland/meta-wayland-surface.c
-index ea70206874..102d2904eb 100644
+index fd84a75bb6..f37c450c34 100644
 --- a/src/wayland/meta-wayland-surface.c
 +++ b/src/wayland/meta-wayland-surface.c
 @@ -430,6 +430,7 @@ meta_wayland_surface_state_set_default (MetaWaylandSurfaceState *state)
@@ -312,7 +312,7 @@ index ea70206874..102d2904eb 100644
  
    state->input_region = NULL;
    state->input_region_set = FALSE;
-@@ -608,6 +609,12 @@ meta_wayland_surface_state_merge_into (MetaWaylandSurfaceState *from,
+@@ -610,6 +611,12 @@ meta_wayland_surface_state_merge_into (MetaWaylandSurfaceState *from,
    if (from->scale > 0)
      to->scale = from->scale;
  
@@ -325,7 +325,7 @@ index ea70206874..102d2904eb 100644
    if (from->has_new_buffer_transform)
      {
        to->buffer_transform = from->buffer_transform;
-@@ -899,6 +906,8 @@ meta_wayland_surface_apply_state (MetaWaylandSurface      *surface,
+@@ -910,6 +917,8 @@ meta_wayland_surface_apply_state (MetaWaylandSurface      *surface,
  
    surface->applied_state.is_valid = surface->committed_state.is_valid;
  
@@ -334,7 +334,7 @@ index ea70206874..102d2904eb 100644
    if (surface->role)
      {
        meta_wayland_surface_role_pre_apply_state (surface->role, state);
-@@ -1145,6 +1154,11 @@ meta_wayland_surface_commit (MetaWaylandSurface *surface)
+@@ -1161,6 +1170,11 @@ meta_wayland_surface_commit (MetaWaylandSurface *surface)
  
    surface->committed_state.is_valid = TRUE;
  
@@ -665,7 +665,7 @@ index f17a642bc9..14bce1f8de 100644
  #define META_EXT_BACKGROUND_EFFECT_V1_VERSION 1
 +#define META_WP_TEARING_CONTROL_V1_VERSION 1
 diff --git a/src/wayland/meta-wayland.c b/src/wayland/meta-wayland.c
-index cf8a99042d..d5790cb057 100644
+index 58794f2ac7..98244b646c 100644
 --- a/src/wayland/meta-wayland.c
 +++ b/src/wayland/meta-wayland.c
 @@ -64,6 +64,7 @@
@@ -676,7 +676,7 @@ index cf8a99042d..d5790cb057 100644
  #include "wayland/meta-wayland-transaction.h"
  #include "wayland/meta-wayland-xdg-dialog.h"
  #include "wayland/meta-wayland-xdg-foreign.h"
-@@ -1023,6 +1024,7 @@ meta_wayland_compositor_new (MetaContext *context)
+@@ -1082,6 +1083,7 @@ meta_wayland_compositor_new (MetaContext *context)
    meta_wayland_init_color_representation (compositor);
    meta_wayland_init_background_effect (compositor);
    meta_wayland_init_fixes (compositor);
@@ -685,10 +685,10 @@ index cf8a99042d..d5790cb057 100644
  #ifdef HAVE_XWAYLAND
    meta_wayland_x11_interop_init (compositor);
 -- 
-2.56.0
+2.56.1
 
 
-From c210846682013d973988b276a6f6ceb5fb05ce1e Mon Sep 17 00:00:00 2001
+From 4b20a122e8479abfce80beae22bcae2595dc8436 Mon Sep 17 00:00:00 2001
 From: Naveen Kumar <naveen1.kumar@intel.com>
 Date: Thu, 24 Oct 2024 12:06:15 +0000
 Subject: [PATCH 05/11] kms/plane: Use g_autoptr & g_steal_pointer in
@@ -740,10 +740,10 @@ index 268981a2a1..2cb6279744 100644
  
    drmModeFreePropertyBlob (blob);
 -- 
-2.56.0
+2.56.1
 
 
-From cb4cb6a935ea6a47999b19ae6442da8155bad334 Mon Sep 17 00:00:00 2001
+From 27971c23d98ff582d1d0fca0b67be3efd70dd9a8 Mon Sep 17 00:00:00 2001
 From: Naveen Kumar <naveen1.kumar@intel.com>
 Date: Sat, 31 Jan 2026 19:17:21 +0000
 Subject: [PATCH 06/11] backends/native: Add IN_FORMATS_ASYNC and improve async
@@ -787,10 +787,10 @@ Signed-off-by: Vasiliy Stelmachenok <ventureo@cachyos.org>
  15 files changed, 466 insertions(+), 59 deletions(-)
 
 diff --git a/src/backends/native/meta-kms-cursor-manager.c b/src/backends/native/meta-kms-cursor-manager.c
-index e4cef1d9a2..8aeb611d49 100644
+index e200f3dcce..348307886e 100644
 --- a/src/backends/native/meta-kms-cursor-manager.c
 +++ b/src/backends/native/meta-kms-cursor-manager.c
-@@ -461,6 +461,88 @@ maybe_update_cursor_plane (MetaKmsCursorManagerImpl  *cursor_manager_impl,
+@@ -454,6 +454,88 @@ maybe_update_cursor_plane (MetaKmsCursorManagerImpl  *cursor_manager_impl,
    return update;
  }
  
@@ -879,7 +879,7 @@ index e4cef1d9a2..8aeb611d49 100644
  static void
  free_old_buffers (gpointer      retval,
                    const GError *error,
-@@ -481,6 +563,27 @@ update_filter_cb (MetaKmsImpl       *impl,
+@@ -474,6 +556,27 @@ update_filter_cb (MetaKmsImpl       *impl,
    MetaThreadImpl *thread_impl = META_THREAD_IMPL (impl);
    MetaKmsCursorManagerImpl *cursor_manager_impl = user_data;
  
@@ -1162,10 +1162,10 @@ index 475660e04f..3b92852b9c 100644
  meta_kms_update_is_empty (MetaKmsUpdate *update)
  {
 diff --git a/src/backends/native/meta-kms-update.h b/src/backends/native/meta-kms-update.h
-index 2ac666f832..0ee0eff54e 100644
+index eb8c9defe8..6fcd5b8d1a 100644
 --- a/src/backends/native/meta-kms-update.h
 +++ b/src/backends/native/meta-kms-update.h
-@@ -172,6 +172,13 @@ int64_t meta_kms_update_get_target_presentation_time (MetaKmsUpdate *update);
+@@ -169,6 +169,13 @@ int64_t meta_kms_update_get_target_presentation_time (MetaKmsUpdate *update);
  void meta_kms_update_set_target_presentation_time (MetaKmsUpdate *update,
                                                     int64_t        target_presentation_time_us);
  
@@ -1180,10 +1180,10 @@ index 2ac666f832..0ee0eff54e 100644
                                                const MtkRegion        *region);
  
 diff --git a/src/backends/native/meta-onscreen-native.c b/src/backends/native/meta-onscreen-native.c
-index cdb63c86de..547e3cd829 100644
+index edf1263a38..31a1620c0c 100644
 --- a/src/backends/native/meta-onscreen-native.c
 +++ b/src/backends/native/meta-onscreen-native.c
-@@ -161,6 +161,9 @@ struct _MetaOnscreenNative
+@@ -148,6 +148,9 @@ struct _MetaOnscreenNative
  
    gboolean is_tearing_allowed;
  
@@ -1193,7 +1193,7 @@ index cdb63c86de..547e3cd829 100644
    MetaRendererView *view;
  
    GSource *render_source;
-@@ -186,6 +189,9 @@ post_nonprimary_plane_update (MetaOnscreenNative *onscreen_native,
+@@ -173,6 +176,9 @@ post_nonprimary_plane_update (MetaOnscreenNative *onscreen_native,
                                ClutterFrame       *frame,
                                MetaKmsUpdate      *kms_update);
  
@@ -1203,7 +1203,7 @@ index cdb63c86de..547e3cd829 100644
  static gboolean
  init_secondary_gpu_state (MetaRendererNative  *renderer_native,
                            CoglOnscreen        *onscreen,
-@@ -506,10 +512,16 @@ page_flip_feedback_flipped (MetaKmsCrtc  *kms_crtc,
+@@ -493,10 +499,16 @@ page_flip_feedback_flipped (MetaKmsCrtc  *kms_crtc,
                              gpointer      user_data)
  {
    ClutterFrame *frame = user_data;
@@ -1221,7 +1221,7 @@ index cdb63c86de..547e3cd829 100644
  
    page_flip_time = (struct timeval) {
      .tv_sec = tv_sec,
-@@ -2136,6 +2148,9 @@ maybe_post_next_frame (CoglOnscreen *onscreen)
+@@ -1937,6 +1949,9 @@ maybe_post_next_frame (CoglOnscreen *onscreen)
                                                      frame->expected_presentation_time_us);
      }
  
@@ -1231,7 +1231,7 @@ index cdb63c86de..547e3cd829 100644
    meta_kms_device_post_update (kms_device, kms_update,
                                 META_KMS_UPDATE_FLAG_NONE);
  
-@@ -2146,6 +2161,29 @@ post_failed:
+@@ -1947,6 +1962,29 @@ post_failed:
    notify_frame_info_complete (frame_info);
  }
  
@@ -1261,7 +1261,7 @@ index cdb63c86de..547e3cd829 100644
  gboolean
  meta_onscreen_native_is_buffer_scanout_compatible (CoglOnscreen *onscreen,
                                                     CoglScanout  *scanout)
-@@ -2381,6 +2419,42 @@ meta_onscreen_native_allow_vrr (MetaOnscreenNative *onscreen_native,
+@@ -2182,6 +2220,42 @@ meta_onscreen_native_allow_vrr (MetaOnscreenNative *onscreen_native,
    onscreen_native->vrr_allowed = allowed;
  }
  
@@ -1304,7 +1304,7 @@ index cdb63c86de..547e3cd829 100644
  static void
  maybe_update_vrr (MetaOnscreenNative *onscreen_native,
                    ClutterFrame       *frame)
-@@ -2403,9 +2477,6 @@ maybe_update_vrr (MetaOnscreenNative *onscreen_native,
+@@ -2204,9 +2278,6 @@ maybe_update_vrr (MetaOnscreenNative *onscreen_native,
  
    if (vrr_enabled != onscreen_native->vrr_enabled)
      {
@@ -1314,7 +1314,7 @@ index cdb63c86de..547e3cd829 100644
        onscreen_native->vrr_enabled = vrr_enabled;
      }
  
-@@ -2415,6 +2486,12 @@ maybe_update_vrr (MetaOnscreenNative *onscreen_native,
+@@ -2216,6 +2287,12 @@ maybe_update_vrr (MetaOnscreenNative *onscreen_native,
        kms_update = meta_frame_native_ensure_kms_update (frame_native, kms_device);
        meta_kms_update_set_vrr (kms_update, kms_crtc, vrr_enabled);
      }
@@ -1719,10 +1719,10 @@ index 704d820751..e1ddb0bcf0 100644
                                                   MetaCrtc           *crtc);
  
 diff --git a/src/wayland/meta-wayland-surface.c b/src/wayland/meta-wayland-surface.c
-index 102d2904eb..dcb50b57c6 100644
+index f37c450c34..d2c9bd89d7 100644
 --- a/src/wayland/meta-wayland-surface.c
 +++ b/src/wayland/meta-wayland-surface.c
-@@ -2357,6 +2357,12 @@ meta_wayland_surface_role_is_on_logical_monitor (MetaWaylandSurfaceRole *surface
+@@ -2373,6 +2373,12 @@ meta_wayland_surface_role_is_on_logical_monitor (MetaWaylandSurfaceRole *surface
      return FALSE;
  }
  
@@ -1736,10 +1736,10 @@ index 102d2904eb..dcb50b57c6 100644
  meta_wayland_surface_role_get_toplevel (MetaWaylandSurfaceRole *surface_role)
  {
 -- 
-2.56.0
+2.56.1
 
 
-From 644bb027bec5c9fa129a631cd25eff28d9d78c36 Mon Sep 17 00:00:00 2001
+From 20d745091e2c8132f3f84e39918d04067abedfa6 Mon Sep 17 00:00:00 2001
 From: Sultech <6282-Sultech@users.noreply.gitlab.gnome.org>
 Date: Wed, 4 Feb 2026 00:00:00 +0000
 Subject: [PATCH 07/11] Add unlocked frame clock mode for tearing support
@@ -1756,10 +1756,10 @@ Signed-off-by: Vasiliy Stelmachenok <ventureo@cachyos.org>
  3 files changed, 35 insertions(+), 4 deletions(-)
 
 diff --git a/clutter/clutter/clutter-frame-clock.c b/clutter/clutter/clutter-frame-clock.c
-index 12f4c90c76..7798ba08f9 100644
+index 957b484880..7de1794022 100644
 --- a/clutter/clutter/clutter-frame-clock.c
 +++ b/clutter/clutter/clutter-frame-clock.c
-@@ -999,6 +999,7 @@ maybe_want_triple_buffering (ClutterFrameClock *frame_clock)
+@@ -1011,6 +1011,7 @@ maybe_want_triple_buffering (ClutterFrameClock *frame_clock)
      {
      case CLUTTER_FRAME_CLOCK_MODE_FIXED:
      case CLUTTER_FRAME_CLOCK_MODE_VARIABLE:
@@ -1767,7 +1767,7 @@ index 12f4c90c76..7798ba08f9 100644
        break;
      case CLUTTER_FRAME_CLOCK_MODE_PASSIVE:
        return FALSE;
-@@ -1396,6 +1397,16 @@ want_triple_buffering (ClutterFrameClock *frame_clock)
+@@ -1405,6 +1406,16 @@ want_triple_buffering (ClutterFrameClock *frame_clock)
    if (!maybe_want_triple_buffering (frame_clock))
      return FALSE;
  
@@ -1784,7 +1784,7 @@ index 12f4c90c76..7798ba08f9 100644
    if (clutter_frame_clock_estimate_max_update_time_us (frame_clock,
                                                         &max_update_time_estimate_us) &&
        max_update_time_estimate_us < frame_clock->refresh_interval_us)
-@@ -1466,6 +1477,12 @@ clutter_frame_clock_schedule_update_now (ClutterFrameClock *frame_clock)
+@@ -1475,6 +1486,12 @@ clutter_frame_clock_schedule_update_now (ClutterFrameClock *frame_clock)
        frame_clock->has_next_frame_deadline =
          (frame_clock->next_frame_deadline_us != 0);
        break;
@@ -1797,7 +1797,7 @@ index 12f4c90c76..7798ba08f9 100644
      case CLUTTER_FRAME_CLOCK_MODE_PASSIVE:
        clutter_frame_clock_driver_schedule_update (frame_clock->driver);
        break;
-@@ -1494,6 +1511,7 @@ schedule_update (ClutterFrameClock *frame_clock,
+@@ -1503,6 +1520,7 @@ schedule_update (ClutterFrameClock *frame_clock,
      {
      case CLUTTER_FRAME_CLOCK_MODE_FIXED:
      case CLUTTER_FRAME_CLOCK_MODE_VARIABLE:
@@ -1805,7 +1805,7 @@ index 12f4c90c76..7798ba08f9 100644
        break;
      case CLUTTER_FRAME_CLOCK_MODE_PASSIVE:
        clutter_frame_clock_driver_schedule_update (frame_clock->driver);
-@@ -1557,6 +1575,12 @@ schedule_update (ClutterFrameClock *frame_clock,
+@@ -1566,6 +1584,12 @@ schedule_update (ClutterFrameClock *frame_clock,
        frame_clock->has_next_frame_deadline =
          (frame_clock->next_frame_deadline_us != 0);
        break;
@@ -1818,7 +1818,7 @@ index 12f4c90c76..7798ba08f9 100644
      case CLUTTER_FRAME_CLOCK_MODE_PASSIVE:
        g_assert_not_reached ();
        break;
-@@ -1614,6 +1638,7 @@ clutter_frame_clock_schedule_update_later (ClutterFrameClock *frame_clock,
+@@ -1623,6 +1647,7 @@ clutter_frame_clock_schedule_update_later (ClutterFrameClock *frame_clock,
      {
      case CLUTTER_FRAME_CLOCK_MODE_FIXED:
      case CLUTTER_FRAME_CLOCK_MODE_VARIABLE:
@@ -1826,7 +1826,7 @@ index 12f4c90c76..7798ba08f9 100644
        break;
      case CLUTTER_FRAME_CLOCK_MODE_PASSIVE:
        clutter_frame_clock_driver_schedule_update (frame_clock->driver);
-@@ -1687,6 +1712,9 @@ clutter_frame_clock_schedule_update_later (ClutterFrameClock *frame_clock,
+@@ -1696,6 +1721,9 @@ clutter_frame_clock_schedule_update_later (ClutterFrameClock *frame_clock,
        frame_clock->is_next_presentation_time_valid = TRUE;
        frame_clock->next_presentation_time_us = target_us;
        break;
@@ -1837,7 +1837,7 @@ index 12f4c90c76..7798ba08f9 100644
        g_assert_not_reached ();
        break;
 diff --git a/clutter/clutter/clutter-frame-clock.h b/clutter/clutter/clutter-frame-clock.h
-index 699a2e958b..5e0874f059 100644
+index 2a8127117c..3113a6d13d 100644
 --- a/clutter/clutter/clutter-frame-clock.h
 +++ b/clutter/clutter/clutter-frame-clock.h
 @@ -72,6 +72,7 @@ typedef enum _ClutterFrameClockMode
@@ -1849,10 +1849,10 @@ index 699a2e958b..5e0874f059 100644
  } ClutterFrameClockMode;
  
 diff --git a/src/backends/native/meta-onscreen-native.c b/src/backends/native/meta-onscreen-native.c
-index 547e3cd829..b16b0558ec 100644
+index 31a1620c0c..53ebf309d7 100644
 --- a/src/backends/native/meta-onscreen-native.c
 +++ b/src/backends/native/meta-onscreen-native.c
-@@ -2487,10 +2487,12 @@ maybe_update_vrr (MetaOnscreenNative *onscreen_native,
+@@ -2288,10 +2288,12 @@ maybe_update_vrr (MetaOnscreenNative *onscreen_native,
        meta_kms_update_set_vrr (kms_update, kms_crtc, vrr_enabled);
      }
  
@@ -1870,10 +1870,10 @@ index 547e3cd829..b16b0558ec 100644
  }
  
 -- 
-2.56.0
+2.56.1
 
 
-From 0466888a7ae911fbe795f18db6913efcde2fc3f6 Mon Sep 17 00:00:00 2001
+From c88af7182260c0918f70b2a8d60eb08a744337da Mon Sep 17 00:00:00 2001
 From: Naveen Kumar <naveen1.kumar@intel.com>
 Date: Wed, 17 Jun 2026 09:29:19 +0000
 Subject: [PATCH 08/11] kms/atomic: pre-test async and fallback to sync
@@ -1928,10 +1928,10 @@ index 3cdfcc7e5f..ee579db818 100644
    if (ret < 0)
      {
 -- 
-2.56.0
+2.56.1
 
 
-From e31efab9ca650a605504c27e56e2d41a3a89a15b Mon Sep 17 00:00:00 2001
+From ec066c004ba06bdc83a96f4f1497a271a3cfd537 Mon Sep 17 00:00:00 2001
 From: Sultech <6282-Sultech@users.noreply.gitlab.gnome.org>
 Date: Thu, 5 Feb 2026 00:00:00 +0000
 Subject: [PATCH 09/11] Add experimental flag for auto-fullscreen tearing
@@ -2060,10 +2060,10 @@ index 378b3730c7..1cc4436eaa 100644
        meta_onscreen_native_is_tearing_enabled (META_ONSCREEN_NATIVE (framebuffer)))
      meta_onscreen_native_request_tearing (META_ONSCREEN_NATIVE (framebuffer),
 -- 
-2.56.0
+2.56.1
 
 
-From ca627e511d4ca63be8557df21c24c4d31726030c Mon Sep 17 00:00:00 2001
+From 9df1b9da981f1090d203c2499d08f194cbc8ba09 Mon Sep 17 00:00:00 2001
 From: Sultech <6282-Sultech@users.noreply.gitlab.gnome.org>
 Date: Wed, 4 Feb 2026 00:00:00 +0000
 Subject: [PATCH 10/11] Fix tearing crash with weak references
@@ -2172,10 +2172,10 @@ index 3e7c0b602f..ce96675074 100644
  }
  
 -- 
-2.56.0
+2.56.1
 
 
-From 03095bd8f9ab68acd35b605f08e4be649e49b872 Mon Sep 17 00:00:00 2001
+From 0f2183b85577d80085582a725a8001d050d578d9 Mon Sep 17 00:00:00 2001
 From: Vasiliy Stelmachenok <ventureo@cachyos.org>
 Date: Thu, 9 Apr 2026 18:47:39 +0300
 Subject: [PATCH 11/11] Fix crash if pending surface state is NULL
@@ -2239,5 +2239,5 @@ index ce96675074..716ebab664 100644
  
  static void
 -- 
-2.56.0
+2.56.1
 
