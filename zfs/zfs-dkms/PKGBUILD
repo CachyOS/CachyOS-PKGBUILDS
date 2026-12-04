@@ -3,7 +3,7 @@
 # Contributor: Iacopo Isimbaldi <isiachi@rhye.it>
 
 pkgname=zfs-dkms
-pkgver=2.4.4
+pkgver=2.4.5
 pkgrel=1
 pkgdesc="Kernel modules for the Zettabyte File System."
 arch=('any')
@@ -12,19 +12,19 @@ license=('CDDL')
 provides=("ZFS-MODULE=${pkgver}" "SPL-MODULE=${pkgver}")
 # ambiguous, provided for backwards compat, pls don't use
 provides+=('zfs')
-source=("https://github.com/zfsonlinux/zfs/releases/download/zfs-${pkgver}/zfs-${pkgver}.tar.gz"{,.asc}
+makedepends=('git')
+_commit=ee9e4c47d2e1693b5c74ddceda8b528be3870b73
+source=("git+https://github.com/cachyos/zfs.git#commit=$_commit"
         "0001-only-build-the-module-in-dkms.conf.patch")
-sha256sums=('2a3c70d55a37cc71618a95a60e81ad66530201eb118d37741dc92efcf848c8b1'
-            'SKIP'
+sha256sums=('c69e15abf91147ae3aadefb9abcd570b0a69004bc2123d98e4a0a5fe9ba35554'
             '8d5c31f883a906ab42776dcda79b6c89f904d8f356ade0dab5491578a6af55a5')
-b2sums=('dd18ce2274009c723e5e331de4eb68d435f161807cd4d7cc129b37ebe196ccd072fa8eb43514bdebefb6b3067a9c0e742bc4128975bb3740f6be96acf6c31b0b'
-        'SKIP'
+b2sums=('b280c40607e323e7c1605a1a8f4776709560a1e3d8ade149ef7d79a1bd44bb818a79d9e8b9a14786603d0695bcaf1c9f4ed6a0e2bd936d88fd30b4bd96d76d00'
         '58dc2494e71b50833d44c126b72acad52e9817626542afbc245b7ba82009e8c8252ebde6023592aac42d9942207e7655c0a421da9067fbdd619746ebc372d791')
 validpgpkeys=('4F3BA9AB6D1F8D683DC2DFB56AD860EED4598027'  # Tony Hutter (GPG key for signing ZFS releases) <hutter2@llnl.gov>
               'C33DF142657ED1F7C328A2960AB9E991C6AF658B') # Brian Behlendorf <behlendorf1@llnl.gov>
 
 prepare() {
-    cd "${srcdir}"/${pkgname%-dkms}-${pkgver}
+    cd "${srcdir}"/zfs
 
     patch -p1 -i ../0001-only-build-the-module-in-dkms.conf.patch
 
@@ -41,7 +41,7 @@ prepare() {
 }
 
 build() {
-    cd "${srcdir}"/${pkgname%-dkms}-${pkgver}
+    cd "${srcdir}"/zfs
 
     ./scripts/dkms.mkconf -n ${pkgname%-dkms} -v ${pkgver} -f dkms.conf
     ./scripts/make_gitrev.sh include/zfs_gitrev.h
@@ -50,7 +50,7 @@ build() {
 package() {
     depends=("zfs-utils=${pkgver}" 'dkms')
 
-    cd "${srcdir}"/${pkgname%-dkms}-${pkgver}
+    cd "${srcdir}"/zfs
 
     dkmsdir="${pkgdir}/usr/src/${pkgname%-dkms}-${pkgver}"
     install -d "${dkmsdir}"/{config,scripts}
