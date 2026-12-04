@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 CachyOS
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 2 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along
+# with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+shopt -s nullglob
+
+# Wait for modules to finish probing before scanning /sys/class/drm
+SECONDS=0
+for mod in "$@"; do
+    mod="${mod//-/_}"
+    initstate="/sys/module/${mod}/initstate"
+    while [[ -r "$initstate" ]] && (( SECONDS < 20 )); do
+        state=""
+        { IFS= read -r state <"$initstate"; } 2>/dev/null || [[ -n "$state" ]] || break
+        [[ "$state" == "coming" ]] || break
+        sleep 0.05
+    done
+done
+
+targets=()
+for node in /sys/class/drm/card[0-9]* /sys/class/drm/renderD[0-9]*; do
+    [[ -e "$node/dev" ]] || continue
+
+    driver="$(readlink "$node/device/driver" 2>/dev/null)"
+    [[ "${driver##*/}" == "simple-framebuffer" ]] && continue
+
+    name="${node##*/}"
+    case "$name" in
+        card[0-9]*)    suffix="card" ;;
+        renderD[0-9]*) suffix="render" ;;
+        *)             continue ;;
+    esac
+
+    id_path=""
+    while IFS='=' read -r key val; do
+        if [[ "$key" == "ID_PATH" ]]; then
+            id_path="$val"
+            break
+        fi
+    done < <(udevadm test-builtin path_id "$node" 2>/dev/null)
+
+    # by-path links are created by 60-drm.rules in the real root, not initramfs
+    case "$id_path" in
+        pci-*|usb-*|platform-*)
+            targets+=("/dev/dri/by-path/${id_path}-${suffix}")
+            ;;
+        *)
+            targets+=("$node")
+            ;;
+    esac
+done
+
+if (( ${#targets[@]} == 0 )); then
+    exit 0
+fi
+
+exec udevadm wait --timeout=20 "${targets[@]}"

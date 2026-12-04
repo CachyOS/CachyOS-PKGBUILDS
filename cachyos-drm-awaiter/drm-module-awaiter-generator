@@ -69,11 +69,17 @@ function is_module_blocked() {
     [[ ",$blacklist," == *",$module,"* ]]
 }
 
+function is_module_disabled() {
+    local module="$1"
+    is_module_blocked "$module" && return 0
+    modprobe --showconfig | grep -q "^blacklist ${module}\$" && return 0
+    modprobe --showconfig | grep -Eq "^options ${module} (.* )?modeset=0( |\$)" && return 0
+    return 1
+}
+
 function is_module_loadable() {
     local module="$1"
-    is_module_blocked "$module" && return 1
-    modprobe --showconfig | grep -q "^blacklist $1\$" && return 1
-    modprobe --showconfig | grep -Eq "^options $1 (.* )?modeset=0( |\$)" && return 1
+    is_module_disabled "$module" && return 1
     [[ "${modaliases[*]}" =~ $module ]] && return 0
     return 1
 }
@@ -117,21 +123,27 @@ function is_passthrough_device() {
 }
 
 function generate_load_target() {
-    local addr \
-        card \
-        class \
-        device  \
+    local class \
+        device \
         kernel \
         modalias \
         modprobe \
+        module \
         nvidia_module \
-        nvidia_card \
         sysfs \
         vendor
     local has_host_nvidia=false
     local -a modules=()
     local -a modaliases=()
-    local -a cards=()
+    local -A seen_modules=()
+
+    add_module() {
+        local mod="$1"
+        if [[ -z "${seen_modules[$mod]+x}" ]]; then
+            seen_modules["$mod"]=1
+            modules+=("$mod")
+        fi
+    }
 
     while read -r class; do
         sysfs="${class%%/class}"
@@ -141,13 +153,7 @@ function generate_load_target() {
         modalias="$(cat "${sysfs}/modalias")"
         modprobe="$(modprobe -R "$modalias")"
 
-        addr="${sysfs##*/}"
-        card="/dev/dri/by-path/pci-${addr}-card"
-
-        if [[ "$vendor" == 0x10de ]]; then
-            has_host_nvidia=true
-            nvidia_card="$card"
-        fi
+        [[ "$vendor" == 0x10de ]] && has_host_nvidia=true
 
         if [ -z "$modprobe" ]; then
             continue
@@ -165,26 +171,22 @@ function generate_load_target() {
                 ;;
             0x1002)
                 if is_module_loadable "amdgpu"; then
-                    modules+=(amdgpu)
-                    cards+=("$card")
+                    add_module "amdgpu"
                 elif is_module_loadable "radeon"; then
-                    modules+=(radeon)
-                    cards+=("$card")
+                    add_module "radeon"
                 fi
                 ;;
             0x8086)
                 if is_module_loadable "i915" && ! is_module_forced "xe" "$device"; then
-                    modules+=(i915)
-                    cards+=("$card")
+                    add_module "i915"
                 elif is_module_loadable "xe" && ! is_module_forced "i915" "$device"; then
-                    modules+=(xe)
-                    cards+=("$card")
+                    add_module "xe"
                 fi
                 ;;
             *)
                 module="${modaliases[-1]}"
                 if is_module_loadable "$module"; then
-                    modules+=("${module}")
+                    add_module "$module"
                 fi
                 ;;
         esac
@@ -194,7 +196,7 @@ function generate_load_target() {
         nvidia_module="$(archiso_nvidia_module)"
     fi
 
-    if [ -n "$nvidia_module" ] && is_module_blocked "$nvidia_module"; then
+    if [ -n "$nvidia_module" ] && is_module_disabled "$nvidia_module"; then
         nvidia_module=""
     fi
 
@@ -202,8 +204,7 @@ function generate_load_target() {
         for module in "${modules[@]}"; do
             postpone_nvidia_module "$module" "$nvidia_module"
         done
-        cards+=("$nvidia_card")
-        modules+=("$nvidia_module")
+        add_module "$nvidia_module"
     fi
 
     if [ -z "${modules[0]}" ]; then
@@ -215,16 +216,26 @@ function generate_load_target() {
         devices+=("sys-module-${module}.device")
     done
 
-    for card in "${cards[@]}"; do
-        devices+=("$(systemd-escape --path --suffix=device "$card")")
-    done
-
     mkdir -p /run/udev/rules.d
     kernel="$(echo "${modules[@]}" | tr ' ' '|')"
 cat <<EOF >/run/udev/rules.d/30-drm-awaiter.rules
 # Creates device units for DRM modules
-SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ENV{MINOR}=="?*", TAG+="systemd"
 ACTION=="add", SUBSYSTEM=="module", KERNEL=="$kernel", TAG+="systemd"
+EOF
+
+    cat <<EOF >"$generator_dir"/drm-cards-wait.service
+[Unit]
+Description=Wait for DRM card udev initialization
+DefaultDependencies=no
+Conflicts=shutdown.target
+After=systemd-udev-trigger.service ${devices[*]}
+Before=drm-module-load.target shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=25s
+ExecStart=-/usr/lib/systemd/scripts/drm-cards-wait ${modules[*]}
 EOF
 
     cat <<EOF >"$generator_dir"/drm-module-load.target
@@ -236,8 +247,8 @@ OnFailure=emergency.target drm-failure-handler.service
 OnFailureJobMode=replace-irreversibly
 
 Before=getty@tty1.service kmsconvt@tty1.service display-manager.service
-After=${devices[@]}
-Wants=${devices[@]}
+After=${devices[*]} drm-cards-wait.service
+Wants=${devices[*]} drm-cards-wait.service
 EOF
 
     mkdir -p "$generator_dir"/getty@tty1.service.wants "$generator_dir"/display-manager.service.wants "$generator_dir"/kmsconvt@tty1.service.wants
