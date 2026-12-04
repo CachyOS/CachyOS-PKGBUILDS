@@ -5,25 +5,25 @@ ENABLE_FLATPAK=1
 ENABLE_SNAPD=0
 
 pkgname=libpamac-aur
-pkgver=11.7.4
+pkgver=12.0.0
 pkgrel=1
 _pkgfixver=$pkgver
 
-_commit='b260c6c28b076375ae80656072cd9bd74f0f6d63'
-sha256sums=('09291690324f8c50ea909dbb2a1895e7a330cd572d55dde2fd2a5a00954086fa'
+_commit='c53f36b3ea1bdc0571b1139c9b3dc9a6de793c33'
+sha256sums=('825119253120a41bc65ba8f59fd311d0a851ad50c567fae1158b7a413a5eca39'
             '6e0c25f0fcb0076ce78845b037e32925fcc3f1cd1670062c48ed35f564a10244'
             'b5236af02c25cd7de4b2c9c2d0f064dac3c2f54da5cc72bf72fc6236a34bd9c4'
-            '23862d7ba3507670cbdd00b949c453bf8b8f2bb876cbd5943b2ceb60cc13cc6f')
+            '5001ed587f769e4e62a5638bbaf4a1f217e6ea5df10959cc8441d7810560fdd0')
 
 pkgdesc="Pamac package manager library based on libalpm"
 arch=('i686' 'x86_64' 'arm' 'armv6h' 'armv7h' 'aarch64')
 url="https://github.com/manjaro/libpamac/"
 license=('GPL-3.0-or-later')
-depends=('glib2>=2.42' 'json-glib' 'libsoup3' 'dbus-glib' 'polkit' 'vte3>=0.38' 'libalpm.so=15'
-         'libnotify' 'pacman>=7.0' 'gnutls>=3.4' 'appstream'
-         'appstream-glib>=0.7.18-1' 'archlinux-appstream-data' 'git')
+depends=('glib2>=2.42' 'json-glib' 'libsoup3' 'dbus-glib' 'polkit' 'vte3>=0.82' 'libalpm.so=16'
+         'libnotify' 'pacman>=7.1' 'gnutls>=3.8' 'appstream'
+         'appstream-glib>=0.8.3' 'archlinux-appstream-data' 'git')
 
-makedepends=('gettext' 'itstool' 'vala>=0.46'  'asciidoc' 'meson' 'ninja' 'gobject-introspection' 'systemd')
+makedepends=('gettext' 'itstool' 'vala>=0.56'  'asciidoc' 'meson' 'ninja' 'gobject-introspection' 'systemd')
 backup=('etc/pamac.conf')
 conflicts=('libpamac' 'libpamac-all')
 provides=('libpamac.so=11' 'libpamac-appstream.so=11' "libpamac=$_pkgfixver")
@@ -31,7 +31,7 @@ options=(!emptydirs !strip)
 install=pamac.install
 source=("libpamac-$pkgver-$pkgrel.zip::$url/archive/$_commit.zip"
         'fix-appstream-data.sh' 'fix-appstream-data.hook'
-        https://github.com/vnepogodin/my-patches/raw/develop/libpamac/0001-add-arches-from-pacman-func-call.patch)
+        0001-add-arches-from-pacman-func-call.patch)
 
 define_meson=''
 if [ "${ENABLE_FLATPAK}" = 1 ]; then
