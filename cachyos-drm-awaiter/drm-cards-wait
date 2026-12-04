@@ -17,32 +17,21 @@
 
 shopt -s nullglob
 
-# Wait for modules to finish probing before scanning /sys/class/drm
-SECONDS=0
+declare -A modules=()
 for mod in "$@"; do
     mod="${mod//-/_}"
-    initstate="/sys/module/${mod}/initstate"
-    while [[ -r "$initstate" ]] && (( SECONDS < 20 )); do
-        state=""
-        { IFS= read -r state <"$initstate"; } 2>/dev/null || [[ -n "$state" ]] || break
-        [[ "$state" == "coming" ]] || break
-        sleep 0.05
-    done
+    modules["$mod"]=1
+    # PCI device binds to nvidia while the awaited DRM module is nvidia_drm
+    [[ "$mod" == "nvidia_drm" ]] && modules["nvidia"]=1
 done
 
 targets=()
-for node in /sys/class/drm/card[0-9]* /sys/class/drm/renderD[0-9]*; do
+for node in /sys/class/drm/card[0-9]*; do
     [[ -e "$node/dev" ]] || continue
 
-    driver="$(readlink "$node/device/driver" 2>/dev/null)"
-    [[ "${driver##*/}" == "simple-framebuffer" ]] && continue
-
-    name="${node##*/}"
-    case "$name" in
-        card[0-9]*)    suffix="card" ;;
-        renderD[0-9]*) suffix="render" ;;
-        *)             continue ;;
-    esac
+    mod_link="$(readlink "$node/device/driver/module" 2>/dev/null || readlink "$node/device/driver" 2>/dev/null)"
+    mod_name="${mod_link##*/}"
+    [[ -n "$mod_name" && -n "${modules[${mod_name//-/_}]+x}" ]] || continue
 
     id_path=""
     while IFS='=' read -r key val; do
@@ -53,14 +42,11 @@ for node in /sys/class/drm/card[0-9]* /sys/class/drm/renderD[0-9]*; do
     done < <(udevadm test-builtin path_id "$node" 2>/dev/null)
 
     # by-path links are created by 60-drm.rules in the real root, not initramfs
-    case "$id_path" in
-        pci-*|usb-*|platform-*)
-            targets+=("/dev/dri/by-path/${id_path}-${suffix}")
-            ;;
-        *)
-            targets+=("$node")
-            ;;
-    esac
+    if [[ "$id_path" == pci-* ]]; then
+        targets+=("/dev/dri/by-path/${id_path}-card")
+    else
+        targets+=("$node")
+    fi
 done
 
 if (( ${#targets[@]} == 0 )); then

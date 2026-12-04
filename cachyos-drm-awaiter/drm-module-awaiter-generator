@@ -219,8 +219,8 @@ function generate_load_target() {
     mkdir -p /run/udev/rules.d
     kernel="$(echo "${modules[@]}" | tr ' ' '|')"
 cat <<EOF >/run/udev/rules.d/30-drm-awaiter.rules
-# Creates device units for DRM modules
-ACTION=="add", SUBSYSTEM=="module", KERNEL=="$kernel", TAG+="systemd"
+# Creates device units for DRM modules only if they were fully initialized (being in live state)
+ACTION=="add", SUBSYSTEM=="module", KERNEL=="$kernel", ATTR{initstate}=="live", TAG+="systemd"
 EOF
 
     cat <<EOF >"$generator_dir"/drm-cards-wait.service
