@@ -35,6 +35,7 @@ makedepends=(
   libxcrypt
   libxml2
   libxslt
+  lld
   llvm
   mailcap
   openssl
@@ -157,12 +158,23 @@ _configure_nginx() {
 _pgo_train() {
   local _pgo_dir="$srcdir/pgo-workdir"
   local _pgo_port=8190
+  local _pgo_tls_port=8191
+  local _pgo_upstream_port=8192
 
   # Create working directories for nginx
-  mkdir -p "$_pgo_dir"/{logs,client-body,proxy,fastcgi,scgi,uwsgi,html}
+  mkdir -p "$_pgo_dir"/{logs,client-body,proxy,fastcgi,scgi,uwsgi,html,certs}
   echo "PGO Training Page" > "$_pgo_dir/html/index.html"
+  # Larger compressible payload to exercise gzip, sendfile, and buffered I/O
+  perl -e 'print "CachyOS nginx PGO training payload line " . $_ . " abcdefghijklmnopqrstuvwxyz0123456789\n" for 1..1000' \
+    > "$_pgo_dir/html/large.txt"
 
-  # Create a minimal nginx config for PGO training
+  # Self-signed cert for HTTPS/TLS PGO training (openssl is in makedepends)
+  openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$_pgo_dir/certs/key.pem" \
+    -out "$_pgo_dir/certs/cert.pem" \
+    -days 1 -subj "/CN=localhost" 2>/dev/null
+
+  # Create an nginx config covering HTTP/1.1 keepalive, gzip, proxy_pass, and TLS
   cat > "$_pgo_dir/nginx.conf" <<EOF
 worker_processes auto;
 daemon off;
@@ -182,14 +194,44 @@ http {
     fastcgi_temp_path $_pgo_dir/fastcgi;
     scgi_temp_path $_pgo_dir/scgi;
     uwsgi_temp_path $_pgo_dir/uwsgi;
+    sendfile on;
+    tcp_nopush on;
+    keepalive_timeout 30;
+    keepalive_requests 1000;
+    gzip on;
+    gzip_types text/plain text/html;
+
+    upstream backend {
+        server 127.0.0.1:$_pgo_upstream_port;
+        keepalive 16;
+    }
+
+    server {
+        listen 127.0.0.1:$_pgo_upstream_port;
+        server_name localhost;
+        root $_pgo_dir/html;
+        location / {
+            index index.html;
+        }
+    }
 
     server {
         listen 127.0.0.1:$_pgo_port;
+        listen 127.0.0.1:$_pgo_tls_port ssl;
+        http2 on;
+        ssl_certificate $_pgo_dir/certs/cert.pem;
+        ssl_certificate_key $_pgo_dir/certs/key.pem;
         server_name localhost;
         root $_pgo_dir/html;
 
         location / {
             index index.html;
+        }
+
+        location /proxy/ {
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_pass http://backend/;
         }
 
         location /stub_status {
@@ -207,34 +249,77 @@ EOF
   sleep 2
 
   echo "Running PGO training workload..."
-  # Use perl for HTTP requests (available in makedepends, works in chroot)
+  # HTTP/1.1 keepalive, gzip, proxy_pass, and short-lived connections
   perl -e '
     use IO::Socket::INET;
-    my $iterations = 10000;
-    for my $i (1..$iterations) {
+    my $port = '"$_pgo_port"';
+
+    # Persistent keepalive connections (static, gzipped payload, reverse proxy, stub_status)
+    for my $conn (1..100) {
       my $sock = IO::Socket::INET->new(
-        PeerAddr => "127.0.0.1",
-        PeerPort => '$_pgo_port',
-        Proto    => "tcp",
-        Timeout  => 5
+        PeerAddr => "127.0.0.1", PeerPort => $port, Proto => "tcp", Timeout => 5
+      ) or next;
+      my @reqs = (
+        "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n",
+        "GET /large.txt HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: keep-alive\r\n\r\n",
+        "GET /proxy/large.txt HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: keep-alive\r\n\r\n",
+        "GET /stub_status HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n",
+      );
+      for my $iter (1..25) {
+        for my $req (@reqs) {
+          print $sock $req;
+          my $cl = 0;
+          my $chunked = 0;
+          while (defined(my $line = <$sock>)) {
+            $cl = $1 if $line =~ /^Content-Length:\s*(\d+)/i;
+            $chunked = 1 if $line =~ /^Transfer-Encoding:\s*chunked/i;
+            last if $line eq "\r\n";
+          }
+          if ($chunked) {
+            while (defined(my $sz = <$sock>)) {
+              $sz =~ s/\r?\n$//;
+              my $n = hex($sz);
+              last if $n == 0;
+              my $buf;
+              my $rem = $n + 2;
+              while ($rem > 0) {
+                my $got = read($sock, $buf, $rem);
+                last unless $got;
+                $rem -= $got;
+              }
+            }
+            <$sock>;
+          } elsif ($cl > 0) {
+            my $buf;
+            my $rem = $cl;
+            while ($rem > 0) {
+              my $got = read($sock, $buf, $rem);
+              last unless $got;
+              $rem -= $got;
+            }
+          }
+        }
+      }
+      close($sock);
+    }
+
+    # Short-lived Connection: close requests for accept/teardown hot paths
+    for my $i (1..2000) {
+      my $sock = IO::Socket::INET->new(
+        PeerAddr => "127.0.0.1", PeerPort => $port, Proto => "tcp", Timeout => 5
       ) or next;
       print $sock "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
       while (<$sock>) { }
       close($sock);
-
-      # Also hit stub_status for variety
-      $sock = IO::Socket::INET->new(
-        PeerAddr => "127.0.0.1",
-        PeerPort => '$_pgo_port',
-        Proto    => "tcp",
-        Timeout  => 5
-      ) or next;
-      print $sock "GET /stub_status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-      while (<$sock>) { }
-      close($sock);
     }
-    print "Completed $iterations iterations\n";
   '
+
+  # Exercise TLS/SSL handshake + encrypted HTTP paths
+  local _i
+  for _i in {1..100}; do
+    printf 'GET /large.txt HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n' \
+      | openssl s_client -connect "127.0.0.1:${_pgo_tls_port}" -quiet >/dev/null 2>&1 || true
+  done
 
   echo "Stopping nginx..."
   kill -QUIT $_nginx_pid 2>/dev/null || true
@@ -248,15 +333,20 @@ build() {
 
   export CC=clang
   export CXX=clang++
+  export AR=llvm-ar
+  export NM=llvm-nm
+  export RANLIB=llvm-ranlib
 
   local _pgo_profile_dir="$srcdir/pgo-profile"
   local _pgo_profdata="$srcdir/nginx.profdata"
+  rm -rf "$_pgo_profile_dir" "$_pgo_profdata"
   mkdir -p "$_pgo_profile_dir"
 
-  # Phase 1: Build with profiling instrumentation
+  # Phase 1: Build with LLVM IR profiling instrumentation
   echo "=== PGO Phase 1: Building with instrumentation ==="
-  _configure_nginx "-fprofile-generate=$_pgo_profile_dir" "-fprofile-generate=$_pgo_profile_dir"
-  make
+  _configure_nginx "-fno-semantic-interposition -fprofile-generate=$_pgo_profile_dir -fprofile-update=atomic" \
+                   "-fuse-ld=lld -fprofile-generate=$_pgo_profile_dir"
+  make CC=clang LD=clang
 
   # Phase 2: Run training workload to generate profile data
   echo "=== PGO Phase 2: Running training workload ==="
@@ -268,11 +358,12 @@ build() {
   echo "=== PGO Phase 2.5: Merging profile data ==="
   llvm-profdata merge -output="$_pgo_profdata" "$_pgo_profile_dir"/*.profraw
 
-  # Phase 3: Rebuild with profile data
+  # Phase 3: Rebuild with profile data and ThinLTO
   echo "=== PGO Phase 3: Rebuilding with profile data ==="
   make clean
-  _configure_nginx "-fprofile-use=$_pgo_profdata" "-fprofile-use=$_pgo_profdata"
-  make
+  _configure_nginx "-fno-semantic-interposition -fprofile-use=$_pgo_profdata -flto=thin" \
+                   "-fuse-ld=lld -fprofile-use=$_pgo_profdata -flto=thin"
+  make CC=clang LD=clang
 
   make DESTDIR="$srcdir/install" install
 
