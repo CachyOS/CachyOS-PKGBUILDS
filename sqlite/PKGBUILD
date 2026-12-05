@@ -14,7 +14,7 @@ arch=('x86_64')
 license=('LicenseRef-Sqlite')
 url="https://www.sqlite.org/"
 makedepends=('tcl' 'readline' 'zlib' 'clang' 'llvm' 'llvm-libs' 'lld' 'git')
-options=('!emptydirs')
+options=('!emptydirs' '!lto')
 source=(https://www.sqlite.org/2026/sqlite-src-${_srcver}.zip
         https://www.sqlite.org/2026/sqlite-doc-${_docver}.zip
         sqlite-lemon-system-template.patch
@@ -28,7 +28,6 @@ sha256sums=('387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b'
             '4e57d9ac979f1c9872e69799c2597eeef4c6ce7224f3ede0bf9dc8d217b1e65d'
             'SKIP'
             '189c37a5f2020d20ef9ebc0b9d4cf2204fe78658bbab235f0313d41447410ddd')
-options=('!lto')
 
 prepare() {
   cd sqlite-src-$_srcver
@@ -41,9 +40,49 @@ prepare() {
 
 pgo_profiler() {
   # preparing PGO data
-  # using ClickHouse ClickBench scripts
+  # 1) OLTP workload: WAL mode, small transactions, B-tree point lookups,
+  #    INSERT/UPDATE/DELETE, joins, FTS5, and JSON (typical desktop/app usage)
+  cd "$ROOT_DIR"
+  rm -f oltp.db oltp.db-wal oltp.db-shm
+  LLVM_PROFILE_FILE="${PGO_PROFILE_DIR}/oltp_%m_%p.profraw" \
+    "$SQLITE_DIR/sqlite3" oltp.db <<'SQL'
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE, score REAL, meta TEXT);
+CREATE INDEX idx_users_score ON users(score);
+CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, kind TEXT, payload TEXT, ts INTEGER);
+CREATE INDEX idx_events_user ON events(user_id, ts);
+CREATE VIRTUAL TABLE docs USING fts5(title, body);
 
-  cd $ROOT_DIR
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 50000)
+INSERT INTO users(id, name, email, score, meta)
+SELECT x, 'user_' || x, 'user_' || x || '@example.com', (x * 37 % 1000) / 10.0,
+       json_object('tier', x % 5, 'active', x % 2, 'tags', json_array('a', 'b', 'tag_' || (x % 20)))
+FROM cnt;
+
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 100000)
+INSERT INTO events(id, user_id, kind, payload, ts)
+SELECT x, (x * 13 % 50000) + 1, 'kind_' || (x % 10), printf('payload-%08d', x), 1700000000 + x
+FROM cnt;
+
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 15000)
+INSERT INTO docs(title, body)
+SELECT 'Document ' || x, 'CachyOS SQLite full text search benchmark entry number ' || x || ' kernel scheduler memory'
+FROM cnt;
+
+ANALYZE;
+
+SELECT COUNT(*) FROM users WHERE score BETWEEN 20.0 AND 80.0;
+SELECT u.name, COUNT(e.id) FROM users u JOIN events e ON e.user_id = u.id WHERE u.id <= 5000 GROUP BY u.id ORDER BY 2 DESC LIMIT 50;
+SELECT json_extract(meta, '$.tier') AS tier, AVG(score) FROM users GROUP BY tier;
+SELECT COUNT(*) FROM docs WHERE docs MATCH 'scheduler AND memory';
+UPDATE users SET score = score + 1.5 WHERE id % 7 = 0;
+DELETE FROM events WHERE id % 11 = 0;
+PRAGMA wal_checkpoint(TRUNCATE);
+SQL
+  rm -f oltp.db oltp.db-wal oltp.db-shm
+
+  # 2) OLAP workload: ClickHouse ClickBench scripts
   mv hits.csv ClickBench/sqlite/hits.csv
 
   cd ClickBench/sqlite
@@ -68,8 +107,9 @@ pgo_profiler() {
 
 build() {
   # this uses malloc_usable_size, which is incompatible with fortification level 3
-  export CFLAGS="${CFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2}"
-  export CXXFLAGS="${CXXFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2}"
+  export CFLAGS="${CFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2} -fno-semantic-interposition"
+  export CXXFLAGS="${CXXFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2} -fno-semantic-interposition"
+  export LDFLAGS="${LDFLAGS} -fuse-ld=lld"
 
   export CPPFLAGS="$CPPFLAGS \
         -DSQLITE_ENABLE_COLUMN_METADATA=1 \
@@ -85,6 +125,7 @@ build() {
 
   # define PGO_PROFILE_DIR to use a custom directory for the profile data
   export PGO_PROFILE_DIR="$PWD/pgo-data"
+  rm -rf "${PGO_PROFILE_DIR}"
   mkdir -p "${PGO_PROFILE_DIR}"
 
   export AR=llvm-ar
@@ -95,9 +136,11 @@ build() {
 
   export ORIG_CFLAGS="${CFLAGS}"
   export ORIG_CXXFLAGS="${CXXFLAGS}"
+  export ORIG_LDFLAGS="${LDFLAGS}"
 
-  export CFLAGS+=" -fprofile-generate"
-  export CXXFLAGS+=" -fprofile-generate"
+  export CFLAGS+=" -fprofile-generate=${PGO_PROFILE_DIR} -fprofile-update=atomic"
+  export CXXFLAGS+=" -fprofile-generate=${PGO_PROFILE_DIR} -fprofile-update=atomic"
+  export LDFLAGS+=" -fprofile-generate=${PGO_PROFILE_DIR}"
 
   # build sqlite
   cd sqlite-src-$_srcver
@@ -122,10 +165,11 @@ build() {
   cd "$SQLITE_DIR"
 
   # merge the profile data
-  llvm-profdata merge -o merged.profdata "${PGO_PROFILE_DIR}"/*.profraw
+  llvm-profdata merge -o "${PGO_PROFILE_DIR}/merged.profdata" "${PGO_PROFILE_DIR}"/*.profraw
 
-  export CFLAGS="${ORIG_CFLAGS} -fprofile-use=merged.profdata -flto=thin"
-  export CXXFLAGS="${ORIG_CXXFLAGS} -fprofile-use=merged.profdata -flto=thin"
+  export CFLAGS="${ORIG_CFLAGS} -fprofile-use=${PGO_PROFILE_DIR}/merged.profdata -flto=thin"
+  export CXXFLAGS="${ORIG_CXXFLAGS} -fprofile-use=${PGO_PROFILE_DIR}/merged.profdata -flto=thin"
+  export LDFLAGS="${ORIG_LDFLAGS} -fprofile-use=${PGO_PROFILE_DIR}/merged.profdata -flto=thin"
 
   make clean
   ./configure --prefix=/usr \
