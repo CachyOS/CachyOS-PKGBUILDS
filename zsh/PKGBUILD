@@ -49,68 +49,72 @@ prepare() {
 build() {
   cd "${srcdir}/${pkgbase}-${pkgver}"
 
-  export LIBS="-lgcov"
-  export CFLAGS="${CFLAGS} -fprofile-generate -fprofile-update=atomic -fprofile-partial-training"
-  export CXXFLAGS="${CXXFLAGS} -fprofile-generate -fprofile-update=atomic -fprofile-partial-training"
+  local _pgo_dir="${srcdir}/pgo-data"
+  rm -rf "${_pgo_dir}"
+  mkdir -p "${_pgo_dir}"
 
-  ./configure
-    --prefix=/usr \
-    --docdir=/usr/share/doc/zsh \
-    --htmldir=/usr/share/doc/zsh/html \
-    --enable-etcdir=/etc/zsh \
-    --enable-zshenv=/etc/zsh/zshenv \
-    --enable-zlogin=/etc/zsh/zlogin \
-    --enable-zlogout=/etc/zsh/zlogout \
-    --enable-zprofile=/etc/zsh/zprofile \
-    --enable-zshrc=/etc/zsh/zshrc \
-    --enable-maildir-support \
-    --with-term-lib='ncursesw' \
-    --enable-multibyte \
-    --enable-function-subdirs \
-    --enable-fndir=/usr/share/zsh/functions \
-    --enable-scriptdir=/usr/share/zsh/scripts \
-    --with-tcsetpgrp \
-    --enable-pcre \
-    --enable-gdbm \
-    --enable-cap \
+  local _orig_cflags="${CFLAGS}"
+  local _orig_cxxflags="${CXXFLAGS}"
+  local _orig_ldflags="${LDFLAGS}"
+  local _configure_args=(
+    --prefix=/usr
+    --docdir=/usr/share/doc/zsh
+    --htmldir=/usr/share/doc/zsh/html
+    --enable-etcdir=/etc/zsh
+    --enable-zshenv=/etc/zsh/zshenv
+    --enable-zlogin=/etc/zsh/zlogin
+    --enable-zlogout=/etc/zsh/zlogout
+    --enable-zprofile=/etc/zsh/zprofile
+    --enable-zshrc=/etc/zsh/zshrc
+    --enable-maildir-support
+    --with-term-lib='ncursesw'
+    --enable-multibyte
+    --enable-function-subdirs
+    --enable-fndir=/usr/share/zsh/functions
+    --enable-scriptdir=/usr/share/zsh/scripts
+    --with-tcsetpgrp
+    --enable-pcre
+    --enable-gdbm
+    --enable-cap
     --enable-zsh-secure-free
+  )
+
+  export LIBS="-lgcov"
+  export CFLAGS="${_orig_cflags} -fprofile-generate=${_pgo_dir} -fprofile-update=atomic"
+  export CXXFLAGS="${_orig_cxxflags} -fprofile-generate=${_pgo_dir} -fprofile-update=atomic"
+  export LDFLAGS="${_orig_ldflags} -fprofile-generate=${_pgo_dir}"
+
+  ./configure "${_configure_args[@]}"
 
   make
-  cd Test
-  ZTST_continue=1 make test || true
-  cd ..
+  # Run non-hanging test suites (A05execution can hang in chroot under PGO)
+  local _suite
+  for _suite in A01 A02 A03 A04 B C D E; do
+    HOME="${srcdir}" ZTST_continue=1 timeout 60 make -C Test TESTNUM="${_suite}" check || true
+  done
 
-  export CFLAGS="${CFLAGS/-fprofile-generate/}"
-  export CXXFLAGS="${CXXFLAGS/-fprofile-generate/}"
-  export CFLAGS="${CFLAGS//-fprofile-update=atomic/}"
-  export CXXFLAGS="${CXXFLAGS//-fprofile-update=atomic/}"
+  # Exercise interactive-like parameter expansion, globbing, arrays, and PCRE
+  ./Src/zsh -f -c '
+    zmodload zsh/pcre 2>/dev/null || true
+    typeset -A map
+    typeset s
+    for i in {1..5000}; do
+      map[key_$i]="val_${i}_abcdef"
+      s=${map[key_$i]//_/-}
+      [[ $s == val-*-abcdef ]]
+    done
+    typeset -a files
+    files=(Src/**/*.c(N) Completion/**/*(N.))
+    print -r -- $#files >/dev/null
+  '
 
-  export CFLAGS="${CFLAGS} -fprofile-use -Wno-error=coverage-mismatch"
-  export CXXFLAGS="${CXXFLAGS} -fprofile-use -Wno-error=coverage-mismatch"
+  export CFLAGS="${_orig_cflags} -fprofile-use=${_pgo_dir} -fprofile-correction -fprofile-partial-training -Wno-error=coverage-mismatch"
+  export CXXFLAGS="${_orig_cxxflags} -fprofile-use=${_pgo_dir} -fprofile-correction -fprofile-partial-training -Wno-error=coverage-mismatch"
+  export LDFLAGS="${_orig_ldflags} -fprofile-use=${_pgo_dir}"
   unset LIBS
 
   make clean
-  ./configure
-    --prefix=/usr \
-    --docdir=/usr/share/doc/zsh \
-    --htmldir=/usr/share/doc/zsh/html \
-    --enable-etcdir=/etc/zsh \
-    --enable-zshenv=/etc/zsh/zshenv \
-    --enable-zlogin=/etc/zsh/zlogin \
-    --enable-zlogout=/etc/zsh/zlogout \
-    --enable-zprofile=/etc/zsh/zprofile \
-    --enable-zshrc=/etc/zsh/zshrc \
-    --enable-maildir-support \
-    --with-term-lib='ncursesw' \
-    --enable-multibyte \
-    --enable-function-subdirs \
-    --enable-fndir=/usr/share/zsh/functions \
-    --enable-scriptdir=/usr/share/zsh/scripts \
-    --with-tcsetpgrp \
-    --enable-pcre \
-    --enable-gdbm \
-    --enable-cap \
-    --enable-zsh-secure-free
+  ./configure "${_configure_args[@]}"
   make
 }
 
