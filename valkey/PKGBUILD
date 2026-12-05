@@ -39,6 +39,7 @@ conflicts=(
 provides=(
   redis
 )
+options=('!lto')
 backup=(
   etc/valkey/valkey.conf
   etc/valkey/sentinel.conf
@@ -76,22 +77,28 @@ prepare() {
 }
 
 build() {
+  local _pgo_dir="$srcdir/pgo-data"
+  rm -rf "$_pgo_dir"
+  mkdir -p "$_pgo_dir"
+
   local _common_make_flags=(
     BUILD_TLS=yes
     USE_SYSTEMD=yes
     CC=clang
-    LDFLAGS="-fuse-ld=lld"
+    AR=llvm-ar
+    RANLIB=llvm-ranlib
+    LDFLAGS="${LDFLAGS} -fuse-ld=lld"
     -C $pkgname
   )
 
-  # PGO Stage 1: Build with instrumentation
+  # PGO Stage 1: Build with LLVM IR instrumentation (Valkey enables -flto at -O3)
   make "${_common_make_flags[@]}" \
-       SERVER_CFLAGS="-fprofile-instr-generate" \
-       SERVER_LDFLAGS="-fprofile-instr-generate"
+       SERVER_CFLAGS="-Wno-error=deprecated-declarations -fprofile-generate=$_pgo_dir -fprofile-update=atomic" \
+       SERVER_LDFLAGS="-fprofile-generate=$_pgo_dir"
 
   # PGO Stage 2: Generate profile data via benchmark
   local _pgo_sock="$srcdir/valkey-pgo.sock"
-  LLVM_PROFILE_FILE="$srcdir/valkey-%p.profraw" \
+  LLVM_PROFILE_FILE="$_pgo_dir/valkey-%m-%p.profraw" \
     $pkgname/src/valkey-server --port 0 --save "" --appendonly no \
       --unixsocket "$_pgo_sock" --daemonize no &
   local _server_pid=$!
@@ -101,22 +108,26 @@ build() {
     sleep 0.1
   done
 
-  # Run benchmark workload to generate representative profiles
+  # Run representative single-request and pipelined workloads
   $pkgname/src/valkey-benchmark -s "$_pgo_sock" \
-    -t set,get,lpush,lpop,sadd,spop,hset -n 500000 -c 50 -q
+    -t set,get,incr,lpush,rpush,lpop,rpop,sadd,spop,hset,zadd,zpopmin,mset,mget,xadd \
+    -n 300000 -c 50 -q
+  $pkgname/src/valkey-benchmark -s "$_pgo_sock" \
+    -t set,get,hset,lpush,lpop,zadd,lrange_100 \
+    -n 300000 -c 50 -P 16 -d 256 -q
 
   # Gracefully stop the server
   $pkgname/src/valkey-cli -s "$_pgo_sock" SHUTDOWN NOSAVE || kill $_server_pid 2>/dev/null
   wait $_server_pid 2>/dev/null || true
 
   # PGO Stage 3: Merge profile data
-  llvm-profdata merge -o "$srcdir/merged.profdata" "$srcdir"/valkey-*.profraw
+  llvm-profdata merge -o "$_pgo_dir/merged.profdata" "$_pgo_dir"/valkey-*.profraw
 
   # PGO Stage 4: Rebuild with profile data (clean only server objects, keep deps)
   make clean -C $pkgname
   make "${_common_make_flags[@]}" \
-       SERVER_CFLAGS="-fprofile-instr-use=$srcdir/merged.profdata" \
-       SERVER_LDFLAGS="-fprofile-instr-use=$srcdir/merged.profdata"
+       SERVER_CFLAGS="-Wno-error=deprecated-declarations -fprofile-use=$_pgo_dir/merged.profdata" \
+       SERVER_LDFLAGS="-fprofile-use=$_pgo_dir/merged.profdata"
 }
 
 package() {
