@@ -1,0 +1,39 @@
+From: Alexandr <youdoit@mail.ru>
+Subject: [PATCH] bluez5: aac: keep adaptive bitrate within the negotiated bitrate
+
+Backport the FDK-AAC portions of upstream commit
+9b7c9ef01a8adefa8bbc3929303492adb80390fb to PipeWire 1.6.12.
+Upstream: https://github.com/PipeWire/pipewire/commit/9b7c9ef01a8adefa8bbc3929303492adb80390fb
+
+The encoder peak limit remains MTU-based; cap adaptive average bitrate at
+the initially selected configuration. This prevents CBR recovery from
+exceeding an AirPods Max 2 sink's negotiated 256 kbit/s bitrate.
+
+--- a/spa/plugins/bluez5/a2dp-codec-aac.c
++++ b/spa/plugins/bluez5/a2dp-codec-aac.c
+@@ -36,6 +36,7 @@
+ 
+ 	int max_bitrate;
+ 	int cur_bitrate;
++	int sink_bitrate;
+ 
+ 	uint32_t rate;
+ 	uint32_t channels;
+@@ -456,6 +457,8 @@
+ #endif
+ 
+ 	this->dec_delay = 0;
++	/* Keep adaptive bitrate within the selected A2DP configuration. */
++	this->sink_bitrate = this->cur_bitrate;
+ 
+ 	return this;
+ 
+@@ -610,7 +613,7 @@
+ {
+ 	int res;
+ 
+-	new_bitrate = SPA_MIN(new_bitrate, this->max_bitrate);
++	new_bitrate = SPA_MIN(new_bitrate, this->sink_bitrate);
+ 	new_bitrate = SPA_MAX(new_bitrate, 64000);
+ 
+ 	if (new_bitrate == this->cur_bitrate)
