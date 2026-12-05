@@ -1,0 +1,30 @@
+--- a/llvm/tools/llvm-shlib/CMakeLists.txt
++++ b/llvm/tools/llvm-shlib/CMakeLists.txt
+@@ -86,6 +86,13 @@
+         # inside and outside libLLVM.so.
+         target_link_options(LLVM PRIVATE LINKER:-Bsymbolic-functions)
+       endif()
++      if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
++        # Align PT_LOAD segments to 2 MiB so the kernel can map .text with 2 MiB PMDs.
++        target_link_options(LLVM PRIVATE LINKER:-z,max-page-size=0x200000)
++        if (LLVM_LINKER_IS_LLD)
++          target_link_options(LLVM PRIVATE LINKER:-z,separate-loadable-segments)
++        endif()
++      endif()
+     endif()
+   endif()
+ 
+--- a/clang/tools/clang-shlib/CMakeLists.txt
++++ b/clang/tools/clang-shlib/CMakeLists.txt
+@@ -57,6 +57,11 @@
+ 
+ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+   target_link_options(clang-cpp PRIVATE LINKER:--version-script,${CMAKE_CURRENT_BINARY_DIR}/simple_version_script.map)
++  # Align PT_LOAD segments to 2 MiB so the kernel can map .text with 2 MiB PMDs.
++  target_link_options(clang-cpp PRIVATE LINKER:-z,max-page-size=0x200000)
++  if (LLVM_LINKER_IS_LLD)
++    target_link_options(clang-cpp PRIVATE LINKER:-z,separate-loadable-segments)
++  endif()
+ endif()
+ 
+ # Optimize function calls for default visibility definitions to avoid PLT and

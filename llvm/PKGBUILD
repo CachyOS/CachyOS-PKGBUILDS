@@ -6,7 +6,7 @@
 pkgbase=llvm
 pkgname=('llvm' 'llvm-libs' 'llvm-lit' 'clang' 'clang-libs' 'compiler-rt' 'lld' 'lldb' 'polly' 'llvm-bolt' 'openmp' 'offload' 'libc++' 'libc++abi' 'libclc' 'wasi-compiler-rt' 'wasi-libc++' 'wasi-libc++abi')
 pkgver=23.1.5
-pkgrel=2
+pkgrel=3
 arch=('x86_64')
 url="https://llvm.org/"
 license=('Apache-2.0 WITH LLVM-exception')
@@ -27,7 +27,8 @@ source=($_source_base/llvm-project-$pkgver.src.tar.xz{,.sig}
         enable-fstack-protector-strong-by-default.patch
         0001-libcxx-chrono-fix-years-months-period.patch
         0002-libcxx-wasi-has-no-definition-of-rune_table-for-loca.patch
-        llvm-libstdcxx-export-compat.patch)
+        llvm-libstdcxx-export-compat.patch
+        llvm-2mb-text-align.patch)
 sha256sums=('fb50b1eac93ddeb3aa8dab4cfe324dff74f4a9c2bdee6160c9e36188f8d06a6e'
             'SKIP'
             '94baa1ca8b7f68c2c22b4d4c429d4560f81f882c00299f6b5398ffe6dc3a3913'
@@ -35,6 +36,7 @@ sha256sums=('fb50b1eac93ddeb3aa8dab4cfe324dff74f4a9c2bdee6160c9e36188f8d06a6e'
             'e6b4c72058966ab2af0c255cad22172ff89c04a4433de5b22b16923a94936b2a'
             '697fee689626d483b3eb4a7185620325ad92b287b398734b895ba05a5ba3da68'
             '5b35d02ee654d7692c0645494d85599531aaf17cd9c70d56c65957db996fd36d'
+            '781c420c60b4b7f2dd24fc1c06f6ebb702c40f30484fa01c4d7966c8bef01429'
             '2feaa70453e91f541be6a5c9078d8168e081af45a3d9718054850538cff2ebf3'
             'SKIP')
 validpgpkeys=('474E22316ABF4785A88C6E8EA2C794A986419D8A'  # Tom Stellard <tstellar@redhat.com>
@@ -258,6 +260,9 @@ prepare() {
   # Keep libstdc++ string members exported from libLLVM like a GCC build
   # does; Arch rust's librustc_driver binds them to LLVM_<version>
   patch -Np1 -i "$srcdir/llvm-libstdcxx-export-compat.patch"
+
+  # Align libLLVM.so and libclang-cpp.so PT_LOAD segments to 2 MiB for iTLB hugepage mapping
+  patch -Np1 -i "$srcdir/llvm-2mb-text-align.patch"
 
   cd clang
   patch -Np2 -i "$srcdir/enable-fstack-protector-strong-by-default.patch"
