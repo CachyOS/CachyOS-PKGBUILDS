@@ -15,9 +15,9 @@ validpgpkeys=('3690C240CE51B4670D30AD1C38EE757D69184620') # Lasse Collin <lasse.
 source=("git+https://github.com/tukaani-project/xz#tag=v${pkgver}?signed"
         "add-pgo.patch")
 sha256sums=('b7d5dc9f000430b5ec5efcfb87bea123edf5fb19bfbf7bcb6cf3f63ea6094cfc'
-            '25d2b7b9c6d356ed18df7802bd6dae82005310fa065f3703c39e4d9f5ea55a9f')
+            '1bb6760b96f863e1c9bd59263af7f6aeb59a91d6f82cd76a8794fafed9dc1bdb')
 sha512sums=('2b728f2b14ce5d023935b52fcf855bafbde639832a63a1f1eb9eafcbf27293bf6d8cc743618065a51054590bffb0c114399947e251c4f1cb24773264cb459f91'
-            'fb9a7ea934555fe3ab2fccc4bd125fb4711d54862082f3a5e68faa2e96abb7c18c48c9b5e7d6be2616861dd1f97b5b3d244736676ec48b3467e61caf4c02a2a5')
+            '694b0374bd28c44b796e13c393faf0887c9957138fd534cebe66711df0db91519e4fd0d34faa1501fb4f82f3370d83294786d0484934148c2fc0e24183b4e887')
 
 prepare() {
   cd ${pkgname}
@@ -28,6 +28,9 @@ prepare() {
 
 build() {
   cd ${pkgname}
+
+  export CFLAGS+=" -fno-semantic-interposition"
+  export CXXFLAGS+=" -fno-semantic-interposition"
 
   ./configure \
     --prefix=/usr \
