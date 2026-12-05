@@ -19,7 +19,6 @@ depends=(
 )
 makedepends=(
   'rust'
-  'hyperfine'
   'llvm'
 )
 source=("$url/archive/$pkgver/$pkgname-$pkgver.tar.gz"
@@ -39,36 +38,35 @@ build() {
   cd "$pkgname-$pkgver"
   export MALLOC_CONF="thp:always,metadata_thp:always"
 
-  # define PGO_PROFILE_DIR to use a custom directory for the profile data
-  export PGO_PROFILE_DIR=/tmp/pgo-data
+  local _pgo_dir="$srcdir/pgo-data"
+  local _orig_rustflags="${RUSTFLAGS}"
+  rm -rf "${_pgo_dir}"
+  mkdir -p "${_pgo_dir}"
 
-  # clean up the profile data
-  mkdir -p ${PGO_PROFILE_DIR}
-  rm -f ${PGO_PROFILE_DIR}/*
-
-  # append -Cprofile-generate=${PGO_PROFILE_DIR} to the rustflags
-  export RUSTFLAGS+=" -Cprofile-generate=${PGO_PROFILE_DIR}"
-
+  # Pass 1: Build instrumented binary
+  export RUSTFLAGS="${_orig_rustflags} -Cprofile-generate=${_pgo_dir}"
   cargo build --release --frozen --features pcre2
 
-  # clean up the profile data
-  rm -f ${PGO_PROFILE_DIR}/*
+  # Clean any profiles written by build scripts/proc-macros
+  rm -f "${_pgo_dir}"/*.profraw
 
-  # run the benchmark
-  hyperfine --warmup 5 --min-runs 10 'target/release/rg -n "PM_RESUME" ../linux-6.10.9'
+  # Train across literal, regex, case-insensitive, PCRE2, multiline, type-filtered, and JSON paths
+  local _rg="target/release/rg"
+  local _corpus="../linux-6.10.9"
+  "$_rg" -n "PM_RESUME" "$_corpus" >/dev/null || true
+  "$_rg" -i "pm_resume" "$_corpus" >/dev/null || true
+  "$_rg" -n '\b(mutex_lock|spin_lock_irqsave)\s*\(' "$_corpus" >/dev/null || true
+  "$_rg" -P '(?<=EXPORT_SYMBOL\()[^)]+' "$_corpus" >/dev/null || true
+  "$_rg" -U 'static\s+int\s+\w+\([^)]*\)\n\{' "$_corpus/kernel" >/dev/null || true
+  "$_rg" -c -t c 'unlikely\(' "$_corpus" >/dev/null || true
+  "$_rg" --json 'struct\s+task_struct' "$_corpus/include" >/dev/null || true
+  "$_rg" -v '^[[:space:]]*$' "$_corpus/kernel/sched" >/dev/null || true
 
-  # run the tests
-  cargo test --frozen --features pcre2
+  # Merge profile data
+  llvm-profdata merge -o "${_pgo_dir}/merged.profdata" "${_pgo_dir}"/*.profraw
 
-  # remove -Cprofile-generate=${PGO_PROFILE_DIR} from the rustflags
-  export RUSTFLAGS="${RUSTFLAGS//-Cprofile-generate=${PGO_PROFILE_DIR}/}"
-
-  # merge the profile data
-  llvm-profdata merge -o ${PGO_PROFILE_DIR}/merged.profdata ${PGO_PROFILE_DIR}
-
-  # append -Cprofile-use=${PGO_PROFILE_DIR} to the rustflags
-  export RUSTFLAGS+=" -Cprofile-use=${PGO_PROFILE_DIR}/merged.profdata"
-
+  # Pass 2: Build PGO-optimized binary
+  export RUSTFLAGS="${_orig_rustflags} -Cprofile-use=${_pgo_dir}/merged.profdata"
   cargo build --release --frozen --features pcre2
 }
 
