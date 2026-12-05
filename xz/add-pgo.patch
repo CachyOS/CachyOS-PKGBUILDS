@@ -2,17 +2,26 @@ diff --git a/Makefile.am b/Makefile.am
 index f6e73633..46e4284c 100644
 --- a/Makefile.am
 +++ b/Makefile.am
-@@ -117,3 +117,13 @@ pdf-local:
+@@ -117,3 +117,22 @@ pdf-local:
  			< "$(srcdir)/$$FILE" \
  			> "$$dest/pdf-letter/$$BASE-letter.pdf"; \
  	done
 +
 +PGO_DIR="pgo"
-+PGO_GEN_CFLAGS=-fprofile-generate -fprofile-dir=`realpath ${PGO_DIR}`
-+PGO_USE_CFLAGS=-fprofile-use -fprofile-dir=`realpath ${PGO_DIR}`
++PGO_GEN_CFLAGS=-fprofile-generate -fprofile-dir=`realpath ${PGO_DIR}` -fprofile-update=atomic
++PGO_GEN_LDFLAGS=-fprofile-generate -fprofile-dir=`realpath ${PGO_DIR}`
++PGO_USE_CFLAGS=-fprofile-use -fprofile-dir=`realpath ${PGO_DIR}` -fprofile-correction -fprofile-partial-training -Wno-error=coverage-mismatch
++PGO_USE_LDFLAGS=-fprofile-use -fprofile-dir=`realpath ${PGO_DIR}`
 +pgo-build:
++	rm -rf ${PGO_DIR} pgo-corpus.tar pgo-corpus.tar.xz pgo-corpus.out
 +	$(MKDIR_P) ${PGO_DIR}
 +	$(MAKE) clean
-+	$(MAKE) check CFLAGS="${CFLAGS} ${PGO_GEN_CFLAGS}" CXXFLAGS="${CXXFLAGS} ${PGO_GEN_CFLAGS}" LDFLAGS="${LDFLAGS} ${PGO_GEN_CFLAGS}"
++	$(MAKE) check CFLAGS="${CFLAGS} ${PGO_GEN_CFLAGS}" CXXFLAGS="${CXXFLAGS} ${PGO_GEN_CFLAGS}" LDFLAGS="${LDFLAGS} ${PGO_GEN_LDFLAGS}"
++	tar -cf pgo-corpus.tar src/liblzma src/xz src/liblzma/.libs/liblzma.so*
++	for lvl in -1 -3 -6 -9; do \
++		./src/xz/xz -q -f -T0 $$lvl -c pgo-corpus.tar > pgo-corpus.tar.xz && \
++		./src/xz/xz -q -f -d -c pgo-corpus.tar.xz > pgo-corpus.out; \
++	done
++	rm -f pgo-corpus.tar pgo-corpus.tar.xz pgo-corpus.out
 +	$(MAKE) clean
-+	$(MAKE) check CFLAGS="${CFLAGS} ${PGO_USE_CFLAGS}" CXXFLAGS="${CXXFLAGS} ${PGO_USE_CFLAGS}" LDFLAGS="${LDFLAGS} ${PGO_USE_CFLAGS}"
++	$(MAKE) CFLAGS="${CFLAGS} ${PGO_USE_CFLAGS}" CXXFLAGS="${CXXFLAGS} ${PGO_USE_CFLAGS}" LDFLAGS="${LDFLAGS} ${PGO_USE_LDFLAGS}"
