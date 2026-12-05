@@ -54,11 +54,11 @@ build() {
   xxh64_vectorize=''
 
   if [ -n "$_optimize_znver4" ]; then
-    xxh64_vectorize="-DXXH_ENABLE_AUTOVECTORIZE=ON"
+    xxh64_vectorize="-DXXH_ENABLE_AUTOVECTORIZE=1"
   fi
 
-  export CFLAGS+=" -ffat-lto-objects ${xxh64_vectorize}"
-  export CXXFLAGS+=" -ffat-lto-objects ${xxh64_vectorize}"
+  export CFLAGS+=" -ffat-lto-objects -fno-semantic-interposition ${xxh64_vectorize}"
+  export CXXFLAGS+=" -ffat-lto-objects -fno-semantic-interposition ${xxh64_vectorize}"
 
   cmake -S build/cmake -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=None \
