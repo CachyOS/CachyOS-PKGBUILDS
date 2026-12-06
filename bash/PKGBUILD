@@ -10,7 +10,7 @@ pkgname=bash
 _basever=5.3
 _patchlevel=20
 pkgver=${_basever}.${_patchlevel}
-pkgrel=2
+pkgrel=3
 pkgdesc='The GNU Bourne Again shell'
 arch=(x86_64)
 license=('GPL-3.0-or-later')
@@ -25,6 +25,7 @@ depends=(
   glibc
   ncurses
 )
+makedepends=('bash-completion') # PGO training
 optdepends=('bash-completion: for tab completion')
 provides=('sh')
 install=bash.install
@@ -35,6 +36,7 @@ source=(
   dot.bash_logout
   system.bashrc
   system.bash_logout
+  pgo-training.bash
 )
 validpgpkeys=('7C0135FB088AAF6C66C650B9BB5869F064EA74AB') # Chet Ramey
 
@@ -50,6 +52,7 @@ b2sums=('82d1b54322bbd1e8c2a93380f1b2888a42a1d7186e504f41cee705a0fdd41463d8f20ba
         'dbfe5c1aaea94419305c1f8c9b54b94eab515260910f2309360ff702a27032faa34514e70b31adbb1e41bd912d4e43a610939cb07565f43e05dd19813a81752e'
         'c47de7abb7292e1e8cc3bb31fc4212f1fab0d5019d02062ef687c60079e1de2fb4ad2d8a64658528d1151900566baa51c6513039e8545f7fddc0917007ff7003'
         'fc924345d5dab10f1ae328bca3cf1053ddff557e074a6e6dff771bd813b93838980ed5d0f20d3a0584cbd1994332fcacc8a6b0e98f7aa376139198ea6a4d6f5a'
+        'f168830291685276950cbdb2e56245cd172b3e1e1d3bb6d58486c84332665f2efde49752e9981d39a59c13d89ccc0f37dd30534558922c15ea6ee047487ff2ff'
         'ca275ade6a7132d316a4d1ffd401c9bfc6de691c58531385d85087c4d50723aeacb5b4bc7abef0165b4fb3cbed146a0fefd9dae4c99c1547f61618798a772d29'
         'SKIP'
         'fec52c475b8126774290eab7a514f8145ae51edab150d413c09f5540719c9578fe1cb99987b6190a9cd82bd947e059c32e740a03d26e9d472af51356cafd8a32'
@@ -99,6 +102,10 @@ prepare() {
   done
   # add patches from gentoo, fixing various upstream reported issues
   # https://gitweb.gentoo.org/repo/gentoo.git/tree/app-shells/bash/files
+
+  # pristine patched tree for the PGO configure training run
+  rm -rf "${srcdir}/pgo-src"
+  cp -a "${srcdir}/${pkgname}-${_basever}" "${srcdir}/pgo-src"
 }
 
 build() {
@@ -111,7 +118,7 @@ build() {
                -DNON_INTERACTIVE_LOGIN_SHELLS
                -std=gnu17)
   export CFLAGS="${CFLAGS} ${_bashconfig[@]}"
-  export CFLAGS="${CFLAGS} -fprofile-generate -fprofile-update=atomic -fprofile-partial-training"
+  export CFLAGS="${CFLAGS} -fprofile-generate -fprofile-partial-training"
 
     ./configure \
         --prefix=/usr \
@@ -120,11 +127,12 @@ build() {
         --without-bash-malloc \
         --with-installed-readline
     make
-    make -C examples/loadables all others
+    # PGO training: upstream test suite, then real-world usage (configure,
+    # bash-completion, everyday scripting), all run by the instrumented ./bash
     make -k check
+    ./bash "${srcdir}/pgo-training.bash" "${PWD}/bash" "${srcdir}/pgo-src" "${srcdir}/pgo-train"
 
     export CFLAGS="${CFLAGS//-fprofile-generate/}"
-    export CFLAGS="${CFLAGS//-fprofile-update=atomic/}"
 
     export CFLAGS="${CFLAGS} -fprofile-use"
 
@@ -136,7 +144,8 @@ build() {
         --without-bash-malloc \
         --with-installed-readline
     make
-
+    # loadable builtins never run during training: build them without -fprofile-use
+    make -C examples/loadables all others CFLAGS="${CFLAGS/-fprofile-use/}"
 }
 
 check() {
