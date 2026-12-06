@@ -263,6 +263,11 @@ build() {
 
 check() (
   export LANG=C LC_ALL=C
+  # Skip io_uring subtest in test_aio if container seccomp/sysctl blocks io_uring_setup
+  if ! python3 -c 'import ctypes, os; libc=ctypes.CDLL(None, use_errno=True); libc.syscall.restype=ctypes.c_long; buf=(ctypes.c_byte*120)(); fd=libc.syscall(425, 1, buf); os.close(fd) if fd >= 0 else None; exit(0 if fd >= 0 else 1)'; then
+    sed -i 's|return (\$methods =~ m/io_uring/) ? 1 : 0;|return 0;|' \
+      postgresql-${pkgver}/src/test/modules/test_aio/t/001_aio.pl
+  fi
   if ! make -C build PROFILE="$(_pg_use_profile)" check-world; then
     find . -name regression.diffs | while read -r line; do
       echo "make check-world failure: ${line}"
