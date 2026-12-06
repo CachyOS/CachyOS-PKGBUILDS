@@ -1,0 +1,68 @@
+# Maintainer: Sébastien "Seblu" Luttringer <seblu@archlinux.org>
+# Contributor: Allan McRae <allan@archlinux.org>
+# Contributor: judd <jvinet@zeroflux.org>
+
+pkgname=gzip
+pkgver=1.15
+pkgrel=2
+pkgdesc='GNU compression utility'
+arch=('x86_64')
+url='https://www.gnu.org/software/gzip/'
+license=('GPL-3.0-or-later')
+depends=('glibc' 'sh' 'coreutils' 'sed')
+makedepends=('git' 'less' 'python' 'wget')
+optdepends=('diffutils: zdiff/zcmp support'
+            'grep: zegrep/zfgrep/zforce/zgrep support'
+            'less: zless support'
+            'util-linux: zmore support')
+validpgpkeys=('155D3FC500C834486D1EEA677FD9FCCB000BEEEE') # Jim Meyering <jim@meyering.net>
+source=("git+https://git.savannah.gnu.org/git/gzip.git?signed#tag=v${pkgver}"
+        "git+https://github.com/coreutils/gnulib.git"
+        pgo-training.sh)
+sha256sums=('1496b08cdd5320634b59860b09c6c5048ebb04b32a723fa39a3652f08102e2ba'
+            'SKIP'
+            '71e1f475647828fdf44cb7dfea84cd7f70d70b6c60a47befd3ec3362118aa221')
+
+prepare() {
+  cd "${pkgname}"
+
+  git submodule init
+  git config submodule.gnulib.url "${srcdir}/gnulib"
+  git -c protocol.file.allow=always submodule update
+
+  ./bootstrap
+}
+
+_configure() {
+  ./configure \
+    --prefix=/usr \
+    --disable-gcc-warnings \
+    "$@"
+}
+
+build() {
+  cd "${pkgname}"
+
+  # PGO: instrumented build
+  _configure CFLAGS="${CFLAGS} -fprofile-generate"
+  make
+
+  # PGO: training (upstream test suite + real-world compression workloads)
+  make check || true
+  bash "${srcdir}/pgo-training.sh" "${PWD}/gzip" "${srcdir}" "${srcdir}/pgo-train"
+
+  # PGO: optimized build; `make clean` keeps the .gcda files next to the objects
+  make clean
+  _configure CFLAGS="${CFLAGS} -fprofile-use -fprofile-partial-training"
+  make
+}
+
+check() {
+  cd "${pkgname}"
+  make check
+}
+
+package() {
+  cd "${pkgname}"
+  make DESTDIR="${pkgdir}" install
+}
