@@ -1,0 +1,381 @@
+# Maintainer: Jan Alexander Steffens (heftig) <heftig@archlinux.org>
+# Maintainer: Levente Polyak <anthraxx[at]archlinux[dot]org>
+# Contributor: Dan McGee <dan@archlinux.org>
+
+pkgbase=postgresql
+pkgname=(
+  postgresql
+  postgresql-libs
+  postgresql-docs
+)
+pkgver=18.7
+pkgrel=1
+pkgdesc="Sophisticated object-relational DBMS"
+url="https://www.postgresql.org/"
+arch=(x86_64)
+license=(PostgreSQL)
+depends=(
+  bash
+  glibc
+  icu libicui18n.so libicuuc.so
+  krb5 libgssapi_krb5.so
+  libgcc libgcc_s.so
+  libldap
+  libstdc++ libstdc++.so
+  liburing liburing.so
+  libxml2 libxml2.so
+  libxslt
+  llvm-libs
+  lz4 liblz4.so
+  numactl libnuma.so
+  openssl libcrypto.so libssl.so
+  pam libpam.so
+  systemd-libs libsystemd.so
+  util-linux-libs
+  zlib libz.so
+  zstd libzstd.so
+)
+makedepends=(
+  clang
+  curl
+  docbook-xml
+  docbook-xsl
+  lld
+  llvm
+  perl
+  perl-ipc-run
+  python
+  readline
+  systemd
+  tcl
+  util-linux
+)
+options=('!lto')
+source=(
+  https://ftp.postgresql.org/pub/source/v${pkgver}/postgresql-${pkgver}.tar.bz2
+  0001-Set-DEFAULT_PGSOCKET_DIR-to-run-postgresql.patch
+  0002-Force-RPATH-to-be-used-for-the-PL-Perl-plugin.patch
+  postgresql-check-db-dir.in
+  postgresql.logrotate
+  postgresql.pam
+  postgresql.service
+  postgresql.sysusers
+  postgresql.tmpfiles
+)
+b2sums=('c1d8c7bcc5b7e3fef65297d1712d7fc0d17b22cf12fa32ab94fdb29ddd1da46c96d698469730c3d2c58341df12292de9776522534a41cf51e1205220c263e2ef'
+        '057e65b1e5a1fd82c7fa9da1c4e2fef39321ee59f74f54d9864e8ab4d7db4862c8fb6353f6006e1a9e1f5132543cf0c12b388963487a09b1465447b3ff6d7321'
+        'd98280e004adcb1ad85053d9bd202a2b4798df6e7a72b21cb263da6b282f42b5463ce77dcc4f0b1b39d3f55303d0f6869b23f2338ffcd98720b0550204adf85a'
+        '682bfab1189221d82f6cce9bcb8c40c6d37ecacbcaf0568bbaa2706503b1f102e5476d0d110dcc6240ab62c5e7c2c20a5d9af8edd4038d212327f8866b1cf15a'
+        '2209b7550acad7955102ec6922754b4046b2a2ad2a7e1cfb2cc4053c0705abac7aa7d7968eab617f50894797d06345f51c9a669926bd2a77dcf688206a2027e0'
+        '3eab84d332d96678fe6e435ee243c8f1a82b838f601d61d3604d11e918aed7a62202edca5e476c4b9031ed284570e6fcd6c659cfdbd9624aa0019d3233755f81'
+        '4543982e70337d01f308bd1a7178b9f60fae5edfb50f14e410e4164ac9f4c11625b6a93bbb66adf808e3c445690db0e77a9b9c7e561d76e4550234ee4e2b6ea0'
+        'efaa200d46f949975d25a9ca722ccb60957327eb4c47cb2c9b989b721ba60ee8935db469ecc88ed983db34720eccb92e166b95ca7a5530736938b143b97ca95d'
+        'd66fcad8c00ed29cb50cf6721c89023787b42973c3bf50535c4f822a8870883557396b3ec5cc79465e75d0786246a523db69368b2a7feff40c3430c736999cca')
+
+# PostgreSQL releases are unsigned and only provide these sums
+md5sums=('641e4167c939f31af0049edcff4239d6'
+         '344d51b4e3ddf4cb4c2e143650b0476b'
+         'b74d848f5527740dce663ae72f39c5ae'
+         '10123caec61006cbe316de8ab7a497bc'
+         'd28e443f9f65a5712c52018b84e27137'
+         '96f82c38f3f540b53f3e5144900acf17'
+         'fe9d4dea2d878a7f0b555b0dae333793'
+         'fe09512887699dc13fe2bd897afc71c1'
+         '9138244e0e6b98acc770931a4b150b86')
+sha256sums=('441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd'
+            '064b7e266094e07feae29735efab3246e2b7a3364d6948d2f98d338e827d6a1a'
+            '0fb4915c06b9767933b27adc329e7319485e043fb9f17b1697b969779a00cf14'
+            '94af93b53bf7772e6664c239523ef952ffc905a0de3c2c4b2dfc2fe8f3a2efed'
+            '6abb842764bbed74ea4a269d24f1e73d1c0b1d8ecd6e2e6fb5fb10590298605e'
+            '57dfd072fd7ef0018c6b0a798367aac1abb5979060ff3f9df22d1048bb71c0d5'
+            '3a0bbf9fd61259c4898465c55a8b7cd26202885132ff2b5c685dfe0e0ddd4968'
+            '34df2fba82c85345354c1ee05e481892d7d4687c6147fedc832c3293b05de7d0'
+            'ea771830c15b24c8725ded92e6a9ba9848b13f722357c5f5857dfeb21985d54c')
+
+prepare() {
+  cd postgresql-${pkgver}
+  patch -Np1 < ../0001-Set-DEFAULT_PGSOCKET_DIR-to-run-postgresql.patch
+  patch -Np1 < ../0002-Force-RPATH-to-be-used-for-the-PL-Perl-plugin.patch
+  # Keep ephemeral PROFILE flags (PGO/ThinLTO/lld) out of pg_config --cflags/--ldflags
+  sed -i \
+    -e 's|STD_LDFLAGS := \$(filter-out |STD_LDFLAGS := $(filter-out $(PROFILE) |' \
+    -e 's|-DVAL_CFLAGS="\\"\$(CFLAGS)\\""|-DVAL_CFLAGS="\\"$(filter-out $(PROFILE),$(CFLAGS))\\""|' \
+    src/common/Makefile
+}
+
+_pg_use_profile() {
+  echo "-fprofile-use=${srcdir}/pgo-data/merged.profdata -flto=thin -ffat-lto-objects -fuse-ld=lld -Wno-unused-command-line-argument -Wno-backend-plugin"
+}
+
+_pgo_train() {
+  local _inst="$1"
+  local _pgo_dir="$2"
+  local _pgdata="${_pgo_dir}/pgdata"
+  local _pgsock
+  _pgsock="$(mktemp -d /tmp/pg-pgo-sock.XXXXXX)"
+
+  rm -rf "${_pgdata}"
+
+  (
+    _stop_pg() {
+      pg_ctl -D "${_pgdata}" -m fast stop || true
+      rm -rf "${_pgdata}" "${_pgsock}"
+    }
+    trap _stop_pg EXIT
+
+    export PATH="${_inst}/usr/bin:${PATH}"
+    export LD_LIBRARY_PATH="${_inst}/usr/lib"
+    export LLVM_PROFILE_FILE="${_pgo_dir}/pg_%m_%p.profraw"
+
+    initdb -D "${_pgdata}" -U postgres --auth=trust --no-sync -E UTF8 --locale=C
+
+    pg_ctl -D "${_pgdata}" -l "${_pgo_dir}/postgres.log" \
+      -o "-k ${_pgsock} -h '' -c shared_buffers=128MB -c work_mem=16MB -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=64" \
+      start
+
+    # 1) OLTP TPC-B workload via pgbench (bulk COPY, index build, read-write, read-only, prepared)
+    pgbench -h "${_pgsock}" -U postgres -i -s 10 postgres
+    pgbench -h "${_pgsock}" -U postgres -c 8 -j 4 -T 15 postgres
+    pgbench -h "${_pgsock}" -U postgres -S -c 8 -j 4 -T 10 postgres
+    pgbench -h "${_pgsock}" -U postgres -M prepared -c 8 -j 4 -T 10 postgres
+
+    # 2) Analytical, JSONB, GIN, window functions, CTEs, text/regex, and LLVM JIT paths
+    psql -h "${_pgsock}" -U postgres -v ON_ERROR_STOP=1 postgres <<'SQL'
+CREATE TABLE items (
+  id integer PRIMARY KEY,
+  category integer NOT NULL,
+  price numeric(10, 2) NOT NULL,
+  payload jsonb NOT NULL,
+  body text NOT NULL
+);
+INSERT INTO items
+SELECT g,
+       g % 50,
+       ((g * 37) % 10000) / 100.0,
+       jsonb_build_object('tier', g % 7, 'active', (g % 2 = 0), 'tags', jsonb_build_array('t' || (g % 10), 'k' || (g % 25))),
+       'PostgreSQL PGO training entry ' || g || ' executor planner hashjoin btree gin ' || md5(g::text)
+FROM generate_series(1, 50000) AS g;
+
+CREATE INDEX idx_items_cat_price ON items (category, price);
+CREATE INDEX idx_items_payload_gin ON items USING gin (payload);
+CREATE INDEX idx_items_fts ON items USING gin (to_tsvector('english', body));
+ANALYZE items;
+
+SELECT category, count(*), avg(price), sum(price)
+FROM items GROUP BY category ORDER BY sum(price) DESC;
+
+SELECT id, category, price,
+       rank() OVER (PARTITION BY category ORDER BY price DESC) AS rnk
+FROM items WHERE price > 50.0 LIMIT 200;
+
+SELECT count(*) FROM items WHERE payload @> '{"active": true, "tier": 3}';
+SELECT count(*) FROM items WHERE to_tsvector('english', body) @@ to_tsquery('english', 'planner & btree');
+
+WITH cat_stats AS (
+  SELECT category, avg(price) AS avg_p FROM items GROUP BY category
+)
+SELECT count(*) FROM items i JOIN cat_stats c ON i.category = c.category WHERE i.price > c.avg_p;
+
+SET jit = on;
+SET jit_above_cost = 0;
+SELECT category, sum(price * 1.1) FROM items GROUP BY category;
+
+UPDATE items SET price = price * 1.05 WHERE id % 5 = 0;
+DELETE FROM items WHERE id % 13 = 0;
+VACUUM ANALYZE items;
+SQL
+  )
+}
+
+build() {
+  local configure_options=(
+    --prefix=/usr
+    --sysconfdir=/etc
+    --mandir=/usr/share/man
+    --datadir=/usr/share/postgresql
+    --disable-rpath
+    --enable-nls
+    --enable-tap-tests
+    --with-gssapi
+    --with-icu
+    --with-ldap
+    --with-libcurl
+    --with-libnuma
+    --with-liburing
+    --with-libxml
+    --with-libxslt
+    --with-llvm
+    --with-lz4
+    --with-openssl
+    --with-pam
+    --with-perl
+    --with-python
+    --with-readline
+    --with-system-tzdata=/usr/share/zoneinfo
+    --with-systemd
+    --with-tcl
+    --with-uuid=e2fs
+    --with-zstd
+  )
+
+  export CC=clang
+  export CXX=clang++
+  export AR=llvm-ar
+  export NM=llvm-nm
+  export RANLIB=llvm-ranlib
+
+  # Keep PGO/ThinLTO/lld flags out of configure so PG's -Werror flag probes
+  # (-fwrapv, -fno-strict-aliasing, -fvisibility=hidden, etc.) and installed
+  # PGXS Makefile.global / pg_config stay completely clean.
+  export CFLAGS="${CFLAGS} -fno-semantic-interposition"
+  export CXXFLAGS="${CXXFLAGS} -fno-semantic-interposition"
+
+  local _pgo_dir="${srcdir}/pgo-data"
+  local _pgo_inst="${srcdir}/pgo-inst"
+  local _gen_profile="-fprofile-generate=${_pgo_dir} -fprofile-update=atomic -fuse-ld=lld -Wno-unused-command-line-argument"
+
+  rm -rf build build-pgo "${_pgo_dir}" "${_pgo_inst}"
+  mkdir -p "${_pgo_dir}" build-pgo
+
+  # Pass 1: Build instrumented server + contrib via PROFILE= (skip docs in pass 1)
+  (
+    cd build-pgo
+    ../postgresql-${pkgver}/configure "${configure_options[@]}"
+    make PROFILE="${_gen_profile}"
+    make -C contrib PROFILE="${_gen_profile}"
+    make DESTDIR="${_pgo_inst}" PROFILE="${_gen_profile}" install
+    make -C contrib DESTDIR="${_pgo_inst}" PROFILE="${_gen_profile}" install
+  )
+
+  # Train instrumented cluster
+  _pgo_train "${_pgo_inst}" "${_pgo_dir}"
+
+  # Merge only server/client training profiles (exclude any incidental profraw)
+  llvm-profdata merge -o "${_pgo_dir}/merged.profdata" "${_pgo_dir}"/pg_*.profraw
+  rm -rf build-pgo "${_pgo_inst}" "${_pgo_dir}"/*.profraw
+
+  # Pass 2: Build PGO + ThinLTO optimized server, libraries, contrib, and docs
+  mkdir -p build
+  cd build
+  ../postgresql-${pkgver}/configure "${configure_options[@]}"
+  make world PROFILE="$(_pg_use_profile)"
+}
+
+check() (
+  export LANG=C LC_ALL=C
+  if ! make -C build PROFILE="$(_pg_use_profile)" check-world; then
+    find . -name regression.diffs | while read -r line; do
+      echo "make check-world failure: ${line}"
+      cat -- "${line}" || :
+    done
+    exit 1
+  fi
+)
+
+_pick() {
+  local p="$1" f d; shift
+  for f; do
+    d="${srcdir}/${p}/${f#${pkgdir}/}"
+    mkdir -p "$(dirname "${d}")"
+    mv "${f}" "${d}"
+    rmdir -p --ignore-fail-on-non-empty "$(dirname "${f}")"
+  done
+}
+
+package_postgresql() {
+  depends+=("postgresql-libs>=${pkgver}")
+  optdepends=(
+    'logrotate: rotates system logs automatically'
+    'perl: for PL/Perl support'
+    'postgresql-old-upgrade: upgrade from previous major version using pg_upgrade'
+    'python: for PL/Python 3 support'
+    'tcl: for PL/Tcl support'
+  )
+  options+=(staticlibs)
+  install=postgresql.install
+  backup=(
+    etc/logrotate.d/postgresql
+    etc/pam.d/postgresql
+  )
+
+  make -C build DESTDIR="${pkgdir}" PROFILE="$(_pg_use_profile)" install-world
+
+  (
+    cd "${pkgdir}"
+
+    _pick libs usr/bin/pg_{config,dump,dumpall,isready,restore}
+    _pick libs usr/bin/{cluster,reindex,vacuum}db
+    _pick libs usr/bin/{create,drop}{db,user}
+    _pick libs usr/bin/{ecpg,psql,vacuumlo}
+
+    _pick libs usr/include/{ecpg,libpq,pg,postgres_,sql}*
+    _pick libs usr/include/postgresql/internal
+
+    _pick libs usr/lib/lib*
+    _pick libs usr/lib/pkgconfig
+
+    _pick libs usr/share/locale/*/LC_MESSAGES/{ecpg,libpq,pgscripts,psql}*
+    _pick libs usr/share/locale/*/LC_MESSAGES/pg_{config,dump}-*
+
+    _pick libs usr/share/man/man1/pg_{config,dump,dumpall,isready,restore}.1
+    _pick libs usr/share/man/man1/{cluster,reindex,vacuum}db.1
+    _pick libs usr/share/man/man1/{create,drop}{db,user}.1
+    _pick libs usr/share/man/man1/{ecpg,psql,vacuumlo}.1
+
+    _pick libs usr/share/postgresql/{pg_service.conf,psqlrc}.sample
+
+    _pick docs usr/share/doc
+  )
+
+  local majorver=${pkgver%%.*}
+  sed -e "s/%PGMAJORVERSION%/${majorver}/g" \
+      -e "s/%PREVMAJORVERSION%/$((majorver - 1))/g" \
+      postgresql-check-db-dir.in |
+    install -Dm755 /dev/stdin "${pkgdir}/usr/bin/postgresql-check-db-dir"
+
+  install -Dm644 postgresql.pam "${pkgdir}/etc/pam.d/postgresql"
+  install -Dm644 postgresql.logrotate "${pkgdir}/etc/logrotate.d/postgresql"
+  install -Dm644 postgresql.service -t "${pkgdir}/usr/lib/systemd/system"
+  install -Dm644 postgresql.sysusers "${pkgdir}/usr/lib/sysusers.d/postgresql.conf"
+  install -Dm644 postgresql.tmpfiles "${pkgdir}/usr/lib/tmpfiles.d/postgresql.conf"
+
+  install -Dm644 postgresql-${pkgver}/COPYRIGHT -t "${pkgdir}/usr/share/licenses/${pkgname}"
+}
+
+package_postgresql-libs() {
+  pkgdesc+=" - Client binaries and libraries"
+  depends=(
+    curl libcurl.so
+    glibc
+    krb5 libgssapi_krb5.so
+    libldap
+    lz4 liblz4.so
+    openssl libcrypto.so libssl.so
+    readline libreadline.so
+    zlib libz.so
+    zstd libzstd.so
+  )
+  provides=(
+    libecpg.so
+    libecpg_compat.so
+    libpgtypes.so
+    libpq.so
+    postgresql-client
+  )
+  conflicts=(postgresql-client)
+
+  mv libs/* "${pkgdir}"
+
+  install -Dm644 postgresql-${pkgver}/COPYRIGHT -t "${pkgdir}/usr/share/licenses/${pkgname}"
+}
+
+package_postgresql-docs() {
+  pkgdesc+=" - HTML documentation"
+  depends=()
+
+  mv docs/* "${pkgdir}"
+
+  install -Dm644 postgresql-${pkgver}/COPYRIGHT -t "${pkgdir}/usr/share/licenses/${pkgname}"
+}
+
+# vim:set sw=2 sts=-1 et:
