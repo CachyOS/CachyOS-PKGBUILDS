@@ -10,7 +10,7 @@
 
 pkgname=nodejs
 pkgver=26.14.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Evented I/O for V8 javascript ("Current" release)'
 arch=('x86_64')
 url='https://nodejs.org/'
@@ -42,9 +42,11 @@ makedepends=(
   'python'
 )
 optdepends=('npm: nodejs package manager')
-source=("git+https://github.com/nodejs/node.git#tag=v$pkgver?signed")
+source=("git+https://github.com/nodejs/node.git#tag=v$pkgver?signed"
+        pgo-training.mjs)
 
-sha512sums=('74f1ace810901dd02311ef7deac5aa04628cbd434efdd64e27a2ed066dd42a6d878f18ff2c54cf9c0c3814b07db9e564707703bf1a66695267abbdc78408c086')
+sha512sums=('74f1ace810901dd02311ef7deac5aa04628cbd434efdd64e27a2ed066dd42a6d878f18ff2c54cf9c0c3814b07db9e564707703bf1a66695267abbdc78408c086'
+            '51ac48db3d2428b8d56b3657dd7ff6623575921424495ce72a1384ea99dbc9e085e03f804a4983324f14520c4b7995406797db50a56f45ab91e7f67b10761665')
 validpgpkeys=(
   '8FCCA13FEF1D0C2E91008E09770F7A9A5AE15600' # Michaël Zasso (Targos) <targos@protonmail.com>
   '890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4' # RafaelGSS <rafael.nunu@hotmail.com>
@@ -93,16 +95,6 @@ _set_flags() {
   export CXXFLAGS+=" ${_common_flags[*]}"
 }
 
-prepare() {
-  cd node
-  # Restore child-process inheritance after process.env is reassigned.
-  # https://github.com/nodejs/node/pull/66883
-  git cherry-pick -n 5a89d815457403c0f707f87af4f9cb47507a1cc4
-
-  # Adjust test expectations for OpenSSL 4.x.
-  git cherry-pick -n c61ba86ed02dc0c80c51b9333d3fe9e3e4e2f887
-}
-
 build() {
   _set_flags
   cd node
@@ -112,58 +104,16 @@ build() {
   ./configure "${_configure_args[@]}" --enable-pgo-generate
   make
 
-  # PGO: generate profile data via test suite (broad coverage)
-  make test || true
+  # PGO training 1: JS and native-addon test suites. Run them directly instead
+  # of `make test`, which also runs tooltest and cctest first and would skip
+  # the JS tests if any earlier step fails.
+  make -k build-addons build-js-native-api-tests build-node-api-tests || true
+  python3 tools/test.py -j "$(nproc)" --mode=release -p dots \
+    default addons js-native-api node-api || true
 
-  # PGO: generate profile data via synthetic workload (deep coverage of hot paths)
-  out/Release/node -e "
-    const crypto = require('crypto');
-    const zlib = require('zlib');
-    const { Readable, Writable } = require('stream');
-    const { URL } = require('url');
-
-    // Crypto - heavily used in TLS/HTTPS
-    for (let i = 0; i < 5000; i++) {
-      crypto.createHash('sha256').update('bench').digest('hex');
-      crypto.createHash('md5').update('bench').digest('hex');
-      crypto.randomBytes(64);
-    }
-
-    // JSON parse/stringify - extremely common in APIs
-    const obj = {users: Array.from({length: 100}, (_, i) => ({id: i, name: 'user' + i, active: true}))};
-    for (let i = 0; i < 5000; i++) {
-      JSON.parse(JSON.stringify(obj));
-    }
-
-    // Buffer operations
-    for (let i = 0; i < 5000; i++) {
-      const b = Buffer.alloc(4096);
-      b.fill('x');
-      b.toString('utf8');
-      b.toString('base64');
-      Buffer.concat([b, b]);
-    }
-
-    // URL parsing
-    for (let i = 0; i < 5000; i++) {
-      new URL('https://example.com/path/to/resource?key=value&foo=bar#section');
-    }
-
-    // Zlib compress/decompress
-    const data = Buffer.alloc(16384, 'abcdefgh');
-    for (let i = 0; i < 500; i++) {
-      const compressed = zlib.deflateSync(data);
-      zlib.inflateSync(compressed);
-    }
-
-    // Stream pipeline
-    for (let i = 0; i < 500; i++) {
-      const chunks = [];
-      const r = new Readable({read() { this.push(Buffer.alloc(1024, 'a')); this.push(null); }});
-      const w = new Writable({write(chunk, enc, cb) { chunks.push(chunk); cb(); }});
-      r.pipe(w);
-    }
-  "
+  # PGO training 2: real-world workloads (module loading and parsing, HTTP
+  # server/client, fs, child processes, encodings, workers)
+  out/Release/node "${srcdir}/pgo-training.mjs" "${PWD}" || true
 
   # PGO: optimized build using collected profile data
   ./configure "${_configure_args[@]}" --enable-pgo-use
