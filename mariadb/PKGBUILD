@@ -1,0 +1,585 @@
+# Maintainer: Christian Hesse <eworm@archlinux.org>
+
+# ➡️ The mariadb package will be latest stable (GA / General Availability)
+#   release, regardless of rolling or long-term release.
+# ➡️ The mariadb-lts package will be latest long-term release not packaged
+#   in mariadb. So mariadb-lts will always be behind mariadb.
+# https://mariadb.com/kb/en/mariadb-server-release-dates/
+
+pkgbase=mariadb
+pkgname=(
+  # keep in that order (for now...)!
+  'mariadb-libs'
+  'mariadb-clients'
+  'mariadb'
+  'mariadb-mytop'
+  'mariadb-pam')
+pkgdesc='Fast SQL database server, derived from MySQL'
+pkgver=13.1.2
+pkgrel=1
+arch=('x86_64')
+license=('GPL-2.0-only')
+url='https://mariadb.org/'
+makedepends=('git' 'boost' 'bzip2' 'clang' 'cmake' 'cracklib' 'curl' 'jemalloc' 'judy' 'krb5'
+             'liburing' 'libxcrypt' 'libxml2' 'lld' 'llvm' 'lz4' 'openssl' 'pcre2' 'systemd'
+             'zlib' 'zstd' 'xz')
+options=('!lto')
+validpgpkeys=('177F4010FE56CA3336300305F1656F24C74CD1D8') # MariaDB Signing Key <signing-key@mariadb.org>
+source=("mariadb::git+https://github.com/MariaDB/server.git?signed#tag=mariadb-${pkgver}"
+        'git+https://github.com/codership/wsrep-lib.git'
+	'git+https://github.com/duckdb/duckdb.git'
+        'git+https://github.com/facebook/rocksdb.git'
+        'git+https://github.com/mariadb-corporation/libmarias3.git'
+        'git+https://github.com/mariadb-corporation/mariadb-columnstore-engine.git'
+        'git+https://github.com/MariaDB/mariadb-connector-c.git'
+        'git+https://github.com/wolfSSL/wolfssl.git'
+        '0001-arch-specific.patch'
+        'mariadb-Environment-jemalloc.conf'
+        'mariadb-PrivateTmp.conf')
+sha256sums=('da21b3b829300e2d084a6d89c4181076f00982df3be7bbc0f3fb2613c4200c67'
+            'SKIP'
+            'SKIP'
+            'SKIP'
+            'SKIP'
+            'SKIP'
+            'SKIP'
+            'SKIP'
+            '0420cd146f3bb50801e0642d1f8d10a138cc5f4c3113e09fd82ab1fc67b6f3de'
+            '8ca7ed2d3b2d91a54f781ec9dbf8e9b8941c00686d2a3f9ece0adb9c4fb68009'
+            'b3df8d27b443d4d6ae40f8c0544ee765e618b56bed801e14433f0da0f774a6f2')
+
+prepare() {
+  cd mariadb/
+
+  # setup git submodules
+  git config --file=.gitmodules submodule.extra/wolfssl/wolfssl.url ../wolfssl/
+  git config --file=.gitmodules submodule.libmariadb.url ../mariadb-connector-c/
+  git config --file=.gitmodules submodule.storage/columnstore/columnstore.url ../mariadb-columnstore-engine/
+  git config --file=.gitmodules submodule.storage/duckdb/third_parties/duckdb.url ../duckdb/
+  git config --file=.gitmodules submodule.storage/maria/libmarias3.url ../libmarias3/
+  git config --file=.gitmodules submodule.storage/rocksdb/rocksdb.url ../rocksdb/
+  git config --file=.gitmodules submodule.wsrep-lib.url ../wsrep-lib/
+  git submodule init
+  git -c protocol.file.allow=always submodule update
+
+  # Arch Linux specific patches:
+  #  * enable PrivateTmp for a little bit more security
+  #  * force preloading jemalloc for memory management
+  #  * make systemd-tmpfiles create MYSQL_DATADIR
+  patch -Np1 < ../0001-arch-specific.patch
+}
+
+_pgo_train() {
+  local _bdir="$1"
+  local _pgo_dir="$2"
+  local _datadir="${_pgo_dir}/data"
+  local _sockdir
+  _sockdir="$(mktemp -d /tmp/mariadb-pgo-sock.XXXXXX)"
+  local _sock="${_sockdir}/mariadbd.sock"
+  local _pidfile="${_pgo_dir}/mariadbd.pid"
+
+  rm -rf "${_datadir}" "${_pidfile}"
+  mkdir -p "${_datadir}"
+
+  (
+    local _srv_pid=""
+    _stop_mariadb() {
+      if [[ -n "${_srv_pid}" ]]; then
+        "${_bdir}/client/mariadb-admin" --no-defaults --socket="${_sock}" -u root shutdown 2>/dev/null || \
+          kill -TERM "${_srv_pid}" 2>/dev/null || true
+        wait "${_srv_pid}" 2>/dev/null || true
+      fi
+      rm -rf "${_datadir}" "${_sockdir}" "${_pidfile}"
+    }
+    trap _stop_mariadb EXIT
+
+    export LD_LIBRARY_PATH="${_bdir}/libmariadb/libmariadb"
+    export LLVM_PROFILE_FILE="${_pgo_dir}/mariadb_%m_%p.profraw"
+
+    # Initialize temporary system tables
+    "${_bdir}/scripts/mariadb-install-db" \
+      --no-defaults \
+      --srcdir="${srcdir}/mariadb" \
+      --builddir="${_bdir}" \
+      --datadir="${_datadir}" \
+      --auth-root-authentication-method=normal \
+      --skip-test-db
+
+    "${_bdir}/sql/mariadbd" \
+      --no-defaults \
+      --datadir="${_datadir}" \
+      --lc-messages-dir="${_bdir}/sql/share" \
+      --socket="${_sock}" \
+      --pid-file="${_pidfile}" \
+      --skip-networking \
+      --innodb-buffer-pool-size=128M \
+      --innodb-flush-log-at-trx-commit=0 \
+      --innodb-doublewrite=0 \
+      --max-connections=64 \
+      >"${_pgo_dir}/mariadbd.log" 2>&1 &
+    _srv_pid=$!
+
+    local _tries=0
+    while ! "${_bdir}/client/mariadb-admin" --no-defaults --socket="${_sock}" -u root ping &>/dev/null; do
+      _tries=$((_tries + 1))
+      if (( _tries > 150 )) || ! kill -0 "${_srv_pid}" 2>/dev/null; then
+        cat "${_pgo_dir}/mariadbd.log" || true
+        return 1
+      fi
+      sleep 0.2
+    done
+
+    local _client=("${_bdir}/client/mariadb" --no-defaults --socket="${_sock}" -u root)
+
+    # 1) InnoDB + Aria schema, bulk inserts, indexes, JSON, fulltext, joins, window functions, prepared stmts
+    "${_client[@]}" <<'SQL'
+CREATE DATABASE pgo_bench;
+USE pgo_bench;
+
+CREATE TABLE users (
+  id INT PRIMARY KEY,
+  name VARCHAR(64) NOT NULL,
+  email VARCHAR(128) UNIQUE,
+  tier TINYINT NOT NULL,
+  balance DECIMAL(12,2) NOT NULL,
+  meta JSON NOT NULL,
+  KEY idx_tier_balance (tier, balance)
+) ENGINE=InnoDB;
+
+CREATE TABLE orders (
+  id INT PRIMARY KEY,
+  user_id INT NOT NULL,
+  amount DECIMAL(10,2) NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  created_ts INT NOT NULL,
+  KEY idx_user_ts (user_id, created_ts),
+  KEY idx_status (status)
+) ENGINE=InnoDB;
+
+CREATE TABLE docs (
+  id INT PRIMARY KEY,
+  title VARCHAR(128) NOT NULL,
+  body TEXT NOT NULL,
+  FULLTEXT KEY ft_docs (title, body)
+) ENGINE=InnoDB;
+
+CREATE TABLE aria_metrics (
+  id INT PRIMARY KEY,
+  bucket INT NOT NULL,
+  val DOUBLE NOT NULL,
+  KEY idx_bucket (bucket)
+) ENGINE=Aria;
+
+SET max_recursive_iterations = 100000;
+
+INSERT INTO users
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 50000)
+SELECT n,
+       CONCAT('user_', n),
+       CONCAT('user_', n, '@example.com'),
+       n % 8,
+       ((n * 37) % 100000) / 100.0,
+       JSON_OBJECT('active', (n % 2 = 0), 'region', CONCAT('r', n % 12), 'score', n % 100)
+FROM seq;
+
+INSERT INTO orders
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 100000)
+SELECT n,
+       ((n * 17) % 50000) + 1,
+       ((n * 29) % 50000) / 100.0,
+       ELT((n % 4) + 1, 'new', 'paid', 'shipped', 'done'),
+       1700000000 + n
+FROM seq;
+
+INSERT INTO docs
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 15000)
+SELECT n,
+       CONCAT('MariaDB document ', n),
+       CONCAT('CachyOS MariaDB InnoDB optimizer buffer pool btree fulltext entry ', n, ' ', MD5(n))
+FROM seq;
+
+INSERT INTO aria_metrics
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 40000)
+SELECT n, n % 100, (n * 1.37) % 997.0 FROM seq;
+
+ANALYZE TABLE users, orders, docs, aria_metrics;
+
+SELECT tier, COUNT(*), AVG(balance), SUM(balance) FROM users GROUP BY tier ORDER BY SUM(balance) DESC;
+SELECT u.tier, o.status, COUNT(*), SUM(o.amount)
+FROM users u JOIN orders o ON o.user_id = u.id
+WHERE u.id <= 10000
+GROUP BY u.tier, o.status;
+
+SELECT id, tier, balance, ROW_NUMBER() OVER (PARTITION BY tier ORDER BY balance DESC) AS rn
+FROM users WHERE balance > 500.0 LIMIT 200;
+
+SELECT JSON_VALUE(meta, '$.region') AS reg, COUNT(*), AVG(balance)
+FROM users WHERE JSON_VALUE(meta, '$.active') = 'true'
+GROUP BY reg;
+
+SELECT COUNT(*) FROM docs WHERE MATCH(title, body) AGAINST ('+InnoDB +optimizer' IN BOOLEAN MODE);
+SELECT bucket, COUNT(*), AVG(val) FROM aria_metrics GROUP BY bucket ORDER BY AVG(val) DESC;
+
+PREPARE p_lookup FROM 'SELECT id, balance FROM users WHERE id = ?';
+SET @k = 100; EXECUTE p_lookup USING @k;
+SET @k = 25000; EXECUTE p_lookup USING @k;
+SET @k = 49999; EXECUTE p_lookup USING @k;
+DEALLOCATE PREPARE p_lookup;
+
+UPDATE users SET balance = balance + 1.25 WHERE id % 7 = 0;
+DELETE FROM orders WHERE id % 13 = 0;
+SQL
+
+    # 2) Concurrent OLTP read/write/aggregation clients to exercise InnoDB locking & thread pool
+    local _w _pids=()
+    for _w in 1 2 3 4; do
+      (
+        local _base=$(( (_w - 1) * 10000 + 1 ))
+        "${_client[@]}" pgo_bench >/dev/null <<SQL
+DELIMITER //
+CREATE PROCEDURE IF NOT EXISTS pgo_oltp_${_w}(IN base_id INT)
+BEGIN
+  DECLARE i INT DEFAULT 0;
+  DECLARE uid INT;
+  DECLARE total DECIMAL(12,2);
+  WHILE i < 1500 DO
+    SET uid = base_id + (i * 19 % 9000);
+    SELECT balance INTO total FROM users WHERE id = uid;
+    START TRANSACTION;
+    UPDATE users SET balance = balance + 0.50 WHERE id = uid;
+    INSERT INTO orders (id, user_id, amount, status, created_ts)
+      VALUES (200000 + base_id + i, uid, 12.34, 'paid', 1700500000 + i);
+    COMMIT;
+    SET i = i + 1;
+  END WHILE;
+END//
+DELIMITER ;
+CALL pgo_oltp_${_w}(${_base});
+SELECT status, COUNT(*), SUM(amount) FROM orders WHERE user_id BETWEEN ${_base} AND $((_base + 9000)) GROUP BY status;
+SQL
+      ) &
+      _pids+=($!)
+    done
+    local _pid
+    for _pid in "${_pids[@]}"; do
+      wait "${_pid}"
+    done
+  )
+}
+
+build() {
+  local _cmake_options=(
+    # build options
+    -DCOMPILATION_COMMENT="CachyOS"
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo
+    -DCMAKE_C_FLAGS_RELWITHDEBINFO="-O3 -g1 -DNDEBUG"
+    -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O3 -g1 -DNDEBUG"
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    #-DCMAKE_BUILD_TYPE=Debug
+    #-DMYSQL_MAINTAINER_MODE=WARN
+    -Wno-dev
+
+    # file paths
+    # /etc
+    -DINSTALL_SYSCONFDIR=/etc
+    -DINSTALL_SYSCONF2DIR=/etc/my.cnf.d
+    # /run
+    -DINSTALL_RUNDIR=/run
+    -DINSTALL_UNIX_ADDRDIR=/run/mysqld/mysqld.sock
+    # /usr
+    -DCMAKE_INSTALL_PREFIX=/usr
+    # /usr/bin /usr/include
+    -DINSTALL_SCRIPTDIR=bin
+    -DINSTALL_INCLUDEDIR=include/mysql
+    # /usr/lib
+    -DINSTALL_PLUGINDIR=lib/mysql/plugin
+    -DINSTALL_SYSTEMD_UNITDIR=lib/systemd/system/
+    -DINSTALL_SYSTEMD_SYSUSERSDIR=lib/sysusers.d/
+    -DINSTALL_SYSTEMD_TMPFILESDIR=lib/tmpfiles.d/
+    # /usr/share
+    -DINSTALL_SHAREDIR=share
+    -DINSTALL_SUPPORTFILESDIR=share/mysql
+    -DINSTALL_MYSQLSHAREDIR=share/mysql
+    -DINSTALL_DOCREADMEDIR=share/doc/mariadb
+    -DINSTALL_DOCDIR=share/doc/mariadb
+    -DINSTALL_MANDIR=share/man
+    # /var
+    -DMYSQL_DATADIR=/var/lib/mysql
+
+    # default settings
+    -DDEFAULT_CHARSET=utf8mb4
+    -DDEFAULT_COLLATION=utf8mb4_unicode_ci
+
+    #    /\    WARNING: This option is kind of insane... One expects that AUTO does allow the
+    #   /\7\     build system to decide. Actually this is not true: Every value (ON / AUTO / OFF)
+    #  /_()_\    sets different default values for the build. Let's go with the most secure,
+    #            should be possible to enable at run time for all components.
+    -DENABLED_LOCAL_INFILE=OFF
+
+    # features
+    -DPLUGIN_EXAMPLE=NO
+    -DPLUGIN_FEDERATED=NO
+    -DPLUGIN_FEEDBACK=NO
+    -DWITH_EMBEDDED_SERVER=ON
+    -DWITH_EXTRA_CHARSETS=complex
+    -DWITH_JEMALLOC=ON
+    -DWITH_LIBWRAP=OFF
+    -DWITH_PCRE2=system
+    -DWITH_READLINE=ON
+    -DWITH_SSL=system
+    -DWITH_SYSTEMD=yes
+    -DWITH_UNIT_TESTS=OFF
+    -DWITH_ZLIB=system
+  )
+
+  export CC=clang
+  export CXX=clang++
+  export AR=llvm-ar
+  export NM=llvm-nm
+  export RANLIB=llvm-ranlib
+
+  # this uses malloc_usable_size, which is incompatible with fortification level 3
+  # -fPIC is required for static archives linked into libmariadbd.so (Clang fails MariaDB's "-pie -fPIC" probe)
+  local _orig_cflags="${CFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2} -fPIC -fno-semantic-interposition"
+  local _orig_cxxflags="${CXXFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2} -fPIC -fno-semantic-interposition"
+  local _orig_ldflags="${LDFLAGS} -fuse-ld=lld"
+  local _pgo_dir="${srcdir}/pgo-data"
+
+  rm -rf build build-pgo "${_pgo_dir}"
+  mkdir -p "${_pgo_dir}" build-pgo
+
+  # Pass 1: Build instrumented core server (InnoDB/Aria/SQL/client) without heavy optional storage plugins
+  export CFLAGS="${_orig_cflags} -fprofile-generate=${_pgo_dir} -fprofile-update=atomic"
+  export CXXFLAGS="${_orig_cxxflags} -fprofile-generate=${_pgo_dir} -fprofile-update=atomic"
+  export LDFLAGS="${_orig_ldflags} -fprofile-generate=${_pgo_dir}"
+
+  (
+    cd build-pgo
+    cmake ../mariadb/ "${_cmake_options[@]}" \
+      -DWITH_EMBEDDED_SERVER=OFF \
+      -DPLUGIN_COLUMNSTORE=NO \
+      -DPLUGIN_CONNECT=NO \
+      -DPLUGIN_DUCKDB=NO \
+      -DPLUGIN_MROONGA=NO \
+      -DPLUGIN_OQGRAPH=NO \
+      -DPLUGIN_ROCKSDB=NO \
+      -DPLUGIN_S3=NO \
+      -DPLUGIN_SPHINX=NO \
+      -DPLUGIN_SPIDER=NO \
+      -DPLUGIN_TOKUDB=NO
+    make
+  )
+
+  # Discard profiles written by build-time host tools (comp_err, gen_lex_hash, CMake try_run)
+  rm -f "${_pgo_dir}"/*.profraw
+
+  # Train instrumented mariadbd
+  _pgo_train "${srcdir}/build-pgo" "${_pgo_dir}"
+
+  # Merge only server/client training profiles
+  llvm-profdata merge -o "${_pgo_dir}/merged.profdata" "${_pgo_dir}"/mariadb_*.profraw
+  rm -rf build-pgo "${_pgo_dir}"/*.profraw
+
+  # Pass 2: Full MariaDB build with IR PGO + ThinLTO
+  export CFLAGS="${_orig_cflags} -fprofile-use=${_pgo_dir}/merged.profdata -flto=thin -Wno-backend-plugin"
+  export CXXFLAGS="${_orig_cxxflags} -fprofile-use=${_pgo_dir}/merged.profdata -flto=thin -Wno-backend-plugin"
+  export LDFLAGS="${_orig_ldflags} -fprofile-use=${_pgo_dir}/merged.profdata -flto=thin"
+
+  mkdir -p build
+  cd build
+
+  cmake ../mariadb/ "${_cmake_options[@]}"
+
+  make
+}
+
+check() {
+  cd build/mysql-test
+
+  # Takes *really* long, so disabled by default.
+  #./mtr --parallel=5 --mem --force --max-test-fail=0
+}
+
+package_mariadb-libs() {
+  pkgdesc='MariaDB libraries'
+  depends=('liburing' 'liburing.so'
+           'libxcrypt' 'libcrypt.so'
+           'openssl' 'libcrypto.so' 'libssl.so'
+           'pcre2' 'libpcre2-8.so'
+           'zlib' 'libz.so'
+           'zstd' 'libzstd.so')
+  optdepends=('krb5: for gssapi authentication')
+  conflicts=('libmysqlclient'
+	     'libmariadbclient'
+	     'mariadb-connector-c')
+  provides=('libmariadbclient'
+	    'mariadb-connector-c'
+	    'libmariadb.so'
+	    'libmariadbd.so')
+  replaces=('libmariadbclient')
+
+  cd build
+
+  for dir in libmariadb libmysqld libservices include; do
+    make -C "${dir}" DESTDIR="${pkgdir}" install
+  done
+
+  # remove static libraries
+  rm "${pkgdir}"/usr/lib/*.a
+
+  # remove man pages
+  rm -r "${pkgdir}"/usr/share/man
+
+  ln -s mariadb_config "${pkgdir}"/usr/bin/mariadb-config
+  ln -s mariadb_config "${pkgdir}"/usr/bin/mysql_config
+  install -D -m0644 "${srcdir}"/mariadb/man/mariadb_config.1 "${pkgdir}"/usr/share/man/man1/mariadb_config.1
+  ln -s mariadb_config.1 "${pkgdir}"/usr/share/man/man1/mariadb-config.1
+  ln -s mariadb_config.1 "${pkgdir}"/usr/share/man/man1/mysql_config.1
+
+  install -D -m0644 support-files/mariadb.pc "${pkgdir}"/usr/share/pkgconfig/mariadb.pc
+  sed -i -E \
+    -e "s|-fprofile-use=[^ '\"]+||g" \
+    -e "s|-flto=thin||g" \
+    -e "s|-fuse-ld=lld||g" \
+    -e "s|-Wno-backend-plugin||g" \
+    "${pkgdir}"/usr/share/pkgconfig/mariadb.pc
+  install -D -m0644 "${srcdir}"/mariadb/support-files/mysql.m4 "${pkgdir}"/usr/share/aclocal/mysql.m4
+}
+
+package_mariadb-clients() {
+  pkgdesc='MariaDB client tools'
+  depends=("mariadb-libs=${pkgver}"
+           'ncurses' 'libncursesw.so')
+  conflicts=('mysql-clients')
+  provides=("mysql-clients=${pkgver}")
+
+  make -C build/client DESTDIR="${pkgdir}" install
+
+  # install man pages
+  make -C build/man DESTDIR="${srcdir}"/client-man install
+  install -d -m0755 "${pkgdir}"/usr/share/man/man1/
+  for man in $(find "${pkgdir}"/usr/bin/ ! -type d); do
+    install -D -m0644 -t "${pkgdir}"/usr/share/man/man1/ "${srcdir}"/client-man/usr/share/man/man1/"$(basename "${man}")".1
+  done
+}
+
+package_mariadb() {
+  pkgdesc='Fast SQL database server, derived from MySQL'
+  backup=('etc/my.cnf'
+          'etc/my.cnf.d/client.cnf'
+          'etc/my.cnf.d/enable_encryption.preset'
+          'etc/my.cnf.d/mysql-clients.cnf'
+          'etc/my.cnf.d/provider_bzip2.cnf'
+          'etc/my.cnf.d/provider_lz4.cnf'
+          'etc/my.cnf.d/provider_lzma.cnf'
+          'etc/my.cnf.d/s3.cnf'
+          'etc/my.cnf.d/server.cnf'
+          'etc/my.cnf.d/spider.cnf')
+  install=mariadb.install
+  depends=("mariadb-clients=${pkgver}"
+           'bzip2' 'libbz2.so'
+           'coreutils'
+           'jemalloc'
+           'libxml2' 'libxml2.so'
+           'lz4' 'liblz4.so'
+           'systemd-libs' 'libsystemd.so'
+           'zstd' 'libzstd.so')
+  optdepends=('cracklib: for cracklib plugin'
+              'curl: for ha_s3 plugin'
+              'galera: for MariaDB cluster with Galera WSREP'
+              'judy: for Open Query GRAPH (OQGraph) computation engine'
+              'mariadb-pam: for PAM authentication'
+              'perl-dbd-mariadb: for mariadb-hotcopy, mariadb-convert-table-format and mariadb-setpermission'
+              'python-mysqlclient: for myrocks_hotbackup'
+              'xz: lzma provider')
+  conflicts=('mysql')
+  provides=("mariadb-server=${pkgver}"
+	    'mysql')
+  options=('emptydirs' '!lto')
+
+  cd build
+
+  make DESTDIR="${pkgdir}" install
+
+  # service overrides for jemalloc & private /tmp
+  install -D -m0644 ../mariadb-Environment-jemalloc.conf "${pkgdir}"/usr/lib/systemd/system/mariadb.service.d/Environment-jemalloc.conf
+  install -D -m0644 ../mariadb-Environment-jemalloc.conf "${pkgdir}"/usr/lib/systemd/system/mariadb@.service.d/Environment-jemalloc.conf
+  install -D -m0644 ../mariadb-PrivateTmp.conf "${pkgdir}"/usr/lib/systemd/system/mariadb.service.d/PrivateTmp.conf
+  install -D -m0644 ../mariadb-PrivateTmp.conf "${pkgdir}"/usr/lib/systemd/system/mariadb@.service.d/PrivateTmp.conf
+
+  cd "${pkgdir}"
+
+  # no SysV init, please!
+  rm -r etc/logrotate.d
+  rm usr/bin/rcmysql
+  rm usr/share/mysql/{binary-configure,mysql{,d_multi}.server}
+
+  # move to proper licenses directories
+  install -d usr/share/licenses/mariadb
+  mv usr/share/doc/mariadb/COPYING* usr/share/licenses/mariadb/
+  if [[ -f usr/share/doc/mariadb/INFO_BIN ]]; then
+    sed -i -E \
+      -e "s|-fprofile-use=[^ '\"]+||g" \
+      -e "s|-Wno-backend-plugin||g" \
+      usr/share/doc/mariadb/INFO_BIN
+  fi
+
+  # move it where one might look for it
+  mv usr/share/{groonga{,-normalizer-mysql},doc/mariadb/}
+
+  # already installed to real systemd unit directory or useless
+  rm -r usr/share/mysql/systemd/
+  rm -r usr/lib/systemd/system/mariadb@bootstrap.service.d
+
+  # provided by mariadb-libs
+  rm usr/bin/{mariadb{_,-},mysql_}config
+  rm -r usr/include/
+  rm usr/share/man/man1/{mariadb,mysql}_config.1
+  rm -r usr/share/aclocal
+  rm usr/lib/lib*
+  rm -r usr/lib/pkgconfig
+  rm usr/lib/mysql/plugin/{auth_gssapi_client,caching_sha2_password,client_ed25519,dialog,mysql_clear_password,parsec,sha256_password,zstd}.so
+
+  # provided by mariadb-clients
+  for bin in $(find "${pkgdir}/../${pkgbase}-clients/usr/bin/" ! -type d); do
+    rm "${pkgdir}"/usr/bin/"$(basename "${bin}")" "${pkgdir}"/usr/share/man/man1/"$(basename "${bin}")".1
+  done
+
+  # provided by mariadb-pam
+  install -d -m0755 "${srcdir}"/mariadb-pam/usr/lib/{mysql/plugin,security}/ "${srcdir}"/mariadb-pam/etc/security/
+  mv usr/lib/mysql/plugin/auth_pam* "${srcdir}"/mariadb-pam/usr/lib/mysql/plugin/
+  mv usr/share/pam_user_map.so "${srcdir}"/mariadb-pam/usr/lib/security/
+  mv usr/share/user_map.conf "${srcdir}"/mariadb-pam/etc/security/
+
+  # provided by mariadb-mytop
+  rm usr/bin/mytop
+  rm usr/share/man/man1/mytop.1
+
+  # not needed
+  rm -r usr/{mariadb-test,sql-bench}
+  rm usr/share/man/man1/mysql-test-run.pl.1
+}
+
+package_mariadb-mytop() {
+  pkgdesc='Top clone for MariaDB'
+  depends=('perl'
+	   'perl-dbd-mariadb'
+	   'perl-term-readkey')
+  provides=('mytop')
+  conflicts=('mytop')
+  replaces=('mytop')
+
+  install -D -m0755 build/scripts/mytop "${pkgdir}"/usr/bin/mytop
+  install -D -m0755 mariadb/man/mytop.1 "${pkgdir}"/usr/share/man/man1/mytop.1
+}
+
+package_mariadb-pam() {
+  pkgdesc='MariaDB PAM support'
+  depends=("mariadb=${pkgver}"
+           'pam' 'libpam.so')
+  backup=('etc/security/user_map.conf')
+
+  mv mariadb-pam/{etc,usr}/ "${pkgdir}"/
+  # make auth_pam_tool setuid!
+  chmod 4755 "${pkgdir}"/usr/lib/mysql/plugin/auth_pam_tool_dir/auth_pam_tool
+}
