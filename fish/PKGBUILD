@@ -1,0 +1,111 @@
+# Maintainer: Levente Polyak <anthraxx[at]archlinux[dot]org>
+# Contributor: Bartłomiej Piotrowski <bpiotrowski@archlinux.org>
+# Contributor: Kaiting Chen <kaitocracy@gmail.com>
+# Contributor: Abhishek Dasgupta <abhidg@gmail.com>
+# Contributor: Eric Belanger <eric@archlinux.org>
+# Contributor: Jan Fader <jan.fader@web.de>
+
+pkgname=fish
+pkgver=4.9.3
+pkgrel=2
+pkgdesc='Smart and user friendly shell intended mostly for interactive use'
+url='https://fishshell.com/'
+arch=(x86_64)
+license=('GPL-2.0-only AND BSD-3-Clause AND ISC AND MIT AND PSF-2.0')
+depends=(glibc libgcc pcre2)
+makedepends=(cmake git jq rust python-sphinx llvm)
+checkdepends=(expect procps-ng python-pexpect)
+optdepends=(
+  'python: man page completion parser / web config tool'
+  'pkgfile: command-not-found hook'
+  'groff: --help for built-in commmands'
+  'mandoc: --help for built-in commmands (alternative)'
+  'xsel: X11 clipboard integration'
+  'xclip: X11 clipboard integration (alternative)'
+  'wl-clipboard: Wayland clipboard integration'
+)
+install=fish.install
+backup=(etc/fish/config.fish)
+source=("${pkgname}::git+https://github.com/fish-shell/fish-shell#tag=${pkgver}"
+        pgo-training.fish)
+#validpgpkeys=(003837986104878835FA516D7A67D962D88A709A) # David Adam <zanchey@gmail.com>
+sha512sums=('017388b8776fb86563cf475fa280d07b3e3016c00b48f1141dbd6596e041e98ad614ecdb85e2cda92699179caebee64d95193f3a9d9653769de05cdf8d38d9cc'
+            '12e5157ce7996684fb21e4d0d66a27c31de888d019d0a8d8db122639efd13ef1bfccb065eaf0400ff84363c8faa12921752225fb79779da778e3df20889175aa')
+b2sums=('223586c51e69adbf5ba00df84b3d2f23cc730d989f22afab0e29064bf2d94e9bbbf746f3c46146fb1c696d7c4a3b6008d5c89d15bda0cede6a618472a159b6e8'
+        '13b60ad76a18e2664b537b34d47361a933715945a2722eda25f7ffaa4e8af1d74a78d510b5d1ee4861d2302eb2922bf24e2e948adb625a01ff1fa22bd3d96ec5')
+
+prepare() {
+  cd ${pkgname}
+  # CMake 4.5 rejects `install(SCRIPT CODE ...)`; the intended form is `install(CODE ...)`
+  sed -i 's/install(SCRIPT CODE/install(CODE/' cmake/Install.cmake
+  # keep `fish --version` at the release version instead of "4.x.y-dirty"
+  git update-index --assume-unchanged cmake/Install.cmake
+}
+
+# PGO: build() and check() must pass cargo identical RUSTFLAGS, otherwise
+# `cargo test` in check() rebuilds fish without the profile before package()
+_rustflags_pgo() {
+  export RUSTFLAGS="${RUSTFLAGS%% -Cprofile-*} -Cprofile-$1"
+}
+
+# use the profile if training produced one, otherwise build without PGO
+_rustflags_final() {
+  if [[ -s "${srcdir}/fish.profdata" ]]; then
+    _rustflags_pgo "use=${srcdir}/fish.profdata"
+  else
+    export RUSTFLAGS="${RUSTFLAGS%% -Cprofile-*}"
+  fi
+}
+
+build() {
+  cd ${pkgname}
+
+  export CXXFLAGS+=" ${CPPFLAGS}"
+
+  local cmake_options=(
+    -D CMAKE_INSTALL_PREFIX=/usr
+    -D CMAKE_INSTALL_SYSCONFDIR=/etc
+    -D CMAKE_BUILD_TYPE=Release
+    -D WITH_DOCS=ON
+    -D FISH_USE_SYSTEM_PCRE2=ON
+    -D WITH_MESSAGE_LOCALIZATION=ON
+    -W no-dev
+  )
+  local _pgo="${srcdir}/pgo"
+  rm -rf "${_pgo}"
+
+  # PGO: instrumented build
+  _rustflags_pgo "generate=${_pgo}"
+  cmake -B build-pgo "${cmake_options[@]}" -D WITH_DOCS=OFF
+  make -C build-pgo
+
+  # PGO: training (upstream check tests, then interactive and scripting use)
+  tests/test_driver.py build-pgo > /dev/null 2>&1 || true
+  build-pgo/fish --no-config "${srcdir}/pgo-training.fish" \
+    "${PWD}/build-pgo/fish" "${PWD}" "${srcdir}/pgo-train" || true
+  rm -f "${srcdir}/fish.profdata"
+  # llvm-profdata must understand rustc's LLVM profile format; if it doesn't,
+  # fall back to a regular build instead of failing
+  llvm-profdata merge -o "${srcdir}/fish.profdata" "${_pgo}" ||
+    { rm -f "${srcdir}/fish.profdata"; warning "llvm-profdata merge failed, building without PGO"; }
+
+  # PGO: optimized build
+  _rustflags_final
+  cmake -B build "${cmake_options[@]}"
+  make -C build VERBOSE=1
+}
+
+check() {
+  cd ${pkgname}
+  _rustflags_final
+
+  cmake --build build --target fish_run_tests
+}
+
+package() {
+  cd ${pkgname}
+
+  DESTDIR="$pkgdir" cmake --install build
+}
+
+# vim: ts=2 sw=2 et:
