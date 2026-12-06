@@ -125,7 +125,7 @@ function is_passthrough_device() {
 function generate_load_target() {
     local class \
         device \
-        kernel \
+        modinfo \
         modalias \
         modprobe \
         module \
@@ -212,18 +212,22 @@ function generate_load_target() {
     fi
 
     local -a devices=()
+    mkdir -p /run/udev/rules.d
+
     for module in "${modules[@]}"; do
-        if [[ "$(modinfo -F filename "$module")" != "(builtin)" ]]; then
+        if [[ "$module" == "virtio_pci" ]] && ! is_module_disabled "virtio_gpu"; then
+            module="virtio_gpu"
+        fi
+
+        modinfo="$(modinfo -F filename "$module")"
+        if [[ -n "$modinfo" && "$modinfo" != "(builtin)" ]]; then
             devices+=("sys-module-${module}.device")
+            cat <<EOF > "/run/udev/rules.d/30-${module}-drm-awaiter.rules"
+# Creates device units for ${module} only if they were fully initialized (being in live state)
+ACTION=="add", SUBSYSTEM=="module", KERNEL=="$module", ATTR{initstate}=="live", TAG+="systemd"
+EOF
         fi
     done
-
-    mkdir -p /run/udev/rules.d
-    kernel="$(echo "${modules[@]}" | tr ' ' '|')"
-cat <<EOF >/run/udev/rules.d/30-drm-awaiter.rules
-# Creates device units for DRM modules only if they were fully initialized (being in live state)
-ACTION=="add", SUBSYSTEM=="module", KERNEL=="$kernel", ATTR{initstate}=="live", TAG+="systemd"
-EOF
 
     cat <<EOF >"$generator_dir"/drm-cards-wait.service
 [Unit]
