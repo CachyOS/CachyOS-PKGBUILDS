@@ -213,7 +213,9 @@ function generate_load_target() {
 
     local -a devices=()
     for module in "${modules[@]}"; do
-        devices+=("sys-module-${module}.device")
+        if [[ "$(modinfo -F filename "$module")" != "(builtin)" ]]; then
+            devices+=("sys-module-${module}.device")
+        fi
     done
 
     mkdir -p /run/udev/rules.d
