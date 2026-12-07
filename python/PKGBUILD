@@ -10,14 +10,14 @@ shopt -s extglob
 pkgbase=python
 pkgname=(python python-tests)
 pkgver=3.14.10
-pkgrel=3
+pkgrel=4
 _pybasever=${pkgver%.*}
 pkgdesc="The Python programming language"
 arch=('x86_64')
 license=('PSF-2.0')
 url="https://www.python.org/"
 depends=('bzip2' 'expat' 'gdbm' 'libffi' 'libnsl' 'libxcrypt' 'openssl-3' 'zlib' 'tzdata' 'mpdecimal')
-makedepends=('tk' 'sqlite' 'bluez-libs' 'llvm' 'gdb' 'xorg-server-xvfb' 'ttf-font' 'llvm-bolt')
+makedepends=('tk' 'sqlite' 'bluez-libs' 'llvm' 'gdb' 'xorg-server-xvfb' 'ttf-font')
 source=("https://www.python.org/ftp/python/${pkgver%rc*}/Python-${pkgver}.tar.xz"
         EXTERNALLY-MANAGED
         profiled-build.patch)
@@ -40,22 +40,27 @@ prepare() {
   patch -Np1 -i "$srcdir/profiled-build.patch"
 }
 
-build() {
-  cd Python-${pkgver}
+# Two PGO builds from the same source, like Debian/Ubuntu:
+#  - build-shared: libpython3.14.so for embedders, plus sysconfig, modules and
+#    everything else that gets installed
+#  - build-static: only its /usr/bin/python3.14 is installed. The interpreter is
+#    linked into the (PIE) executable instead of calling into the PIC libpython,
+#    which avoids __tls_get_addr for the thread state and GOT-indirect calls:
+#    +7.9% pyperformance geomean (json_loads +16%, raytrace +14%, xml_etree +11%).
+#    Extensions that link libpython.so themselves (PySide6, KDE bindings) still
+#    resolve to the executable, which exports its symbols.
+_build() {
+  local _variant=$1 _display=$2; shift 2
 
-  # PGO should be done with -O3
-  CFLAGS="${CFLAGS/-O2/-O3} -ffat-lto-objects"
-
-  # Extended PGO runs most of the test suite; exclude known flaky tests
-  # test_socket: https://github.com/python/cpython/issues/79428
-  export PROFILE_TASK='-m test --pgo-extended -x test_socket'
+  mkdir -p "$srcdir/build-$_variant"
+  cd "$srcdir/build-$_variant"
 
   # Disable bundled pip & setuptools
-  # BOLT is disabled due LLVM or upstream issue
-  # retest pending with 3.14
+  # BOLT is disabled: its instrumented binary segfaults (GC, tail-call interpreter)
+  # and hangs in test_signal during training; see
   # https://github.com/python/cpython/issues/124948
-  ./configure --prefix=/usr \
-              --enable-shared \
+  ../Python-${pkgver}/configure --prefix=/usr \
+              "$@" \
               --with-computed-gotos \
               --enable-optimizations \
               --with-lto \
@@ -69,11 +74,31 @@ build() {
               --with-tzpath=/usr/share/zoneinfo \
               PKG_CONFIG_PATH=/usr/lib/openssl-3/pkgconfig
 
-  # Obtain next free server number for xvfb-run; this even works in a chroot environment.
-  export servernum=99
-  while ! xvfb-run -a -n "$servernum" /bin/true 2>/dev/null; do servernum=$((servernum+1)); done
+  LC_CTYPE=en_US.UTF-8 xvfb-run -s "-screen 0 1920x1080x16 -ac +extension GLX" -n "$_display" make EXTRA_CFLAGS="$CFLAGS"
+}
 
-  LC_CTYPE=en_US.UTF-8 xvfb-run -s "-screen 0 1920x1080x16 -ac +extension GLX" -a -n "$servernum" make EXTRA_CFLAGS="$CFLAGS"
+build() {
+  # PGO should be done with -O3
+  CFLAGS="${CFLAGS/-O2/-O3} -ffat-lto-objects"
+
+  # Extended PGO runs most of the test suite; exclude known flaky tests
+  # test_socket: https://github.com/python/cpython/issues/79428
+  export PROFILE_TASK='-m test --pgo-extended -x test_socket'
+
+  # Obtain two free server numbers for xvfb-run; this even works in a chroot environment.
+  # Pick them up front: two concurrent `xvfb-run -a` race for the same display.
+  local _display_shared=99 _display_static
+  while ! xvfb-run -n "$_display_shared" /bin/true 2>/dev/null; do _display_shared=$((_display_shared+1)); done
+  _display_static=$((_display_shared+1))
+  while ! xvfb-run -n "$_display_static" /bin/true 2>/dev/null; do _display_static=$((_display_static+1)); done
+
+  # The PGO training runs single-threaded, so build both variants at once
+  local _shared _static
+  _build shared "$_display_shared" --enable-shared > "$srcdir/build-shared.log" 2>&1 & _shared=$!
+  _build static "$_display_static" > "$srcdir/build-static.log" 2>&1 & _static=$!
+  wait $_shared || { cat "$srcdir/build-shared.log"; return 1; }
+  wait $_static || { cat "$srcdir/build-static.log"; return 1; }
+  tail -n 20 "$srcdir"/build-{shared,static}.log
 }
 
 check() {
@@ -86,7 +111,8 @@ check() {
   # test_tkk: AssertionError: Tuples differ: (0,) != ('0',)
   # test_ssl: flaky tests issues
 
-  cd Python-${pkgver}
+  # Test the static executable, the one that gets installed as /usr/bin/python3.14
+  cd build-static
 
   # Obtain next free server number for xvfb-run; this even works in a chroot environment.
   export servernum=99
@@ -97,9 +123,8 @@ check() {
   local _jobs=$(nproc)
   (( _jobs > 16 )) && _jobs=16
 
-  LD_LIBRARY_PATH="${srcdir}/Python-${pkgver}":${LD_LIBRARY_PATH} \
   LC_CTYPE=en_US.UTF-8 xvfb-run -s "-screen 0 1920x1080x16 -ac +extension GLX" -a -n "$servernum" \
-    "${srcdir}/Python-${pkgver}/python" -m test.regrtest -j "$_jobs" -v -uall -x test_tk -x test_ttk -x test_ttk.test_widgets \
+    ./python -m test.regrtest -j "$_jobs" -v -uall -x test_tk -x test_ttk -x test_ttk.test_widgets \
       -x test_tkinter -x test_pyexpat -x test_socket -x test_unittest -x test_ssl
 }
 
@@ -113,7 +138,7 @@ package_python() {
   provides=('python3' 'python-externally-managed')
   replaces=('python3' 'python-externally-managed')
 
-  cd Python-${pkgver}
+  cd build-shared
 
   # Hack to avoid building again
   sed -i 's/^all:.*$/all: build_all/' Makefile
@@ -122,6 +147,10 @@ package_python() {
   CFLAGS="${CFLAGS/-O2/-O3}"
 
   make DESTDIR="${pkgdir}" EXTRA_CFLAGS="$CFLAGS" install
+
+  # Swap in the static executable; everything else (sysconfig, python3-config,
+  # libpython3.14.so) stays from the shared build, so embedding still links the .so
+  install -m755 ../build-static/python "${pkgdir}"/usr/bin/python${_pybasever}
 
   # Why are these not done by default...
   ln -s python3               "${pkgdir}"/usr/bin/python
@@ -132,8 +161,8 @@ package_python() {
 
   # some useful "stuff" FS#46146
   install -dm755 "${pkgdir}"/usr/lib/python${_pybasever}/Tools/{i18n,scripts}
-  install -m755 Tools/i18n/{msgfmt,pygettext}.py "${pkgdir}"/usr/lib/python${_pybasever}/Tools/i18n/
-  install -m755 Tools/scripts/{README,*py} "${pkgdir}"/usr/lib/python${_pybasever}/Tools/scripts/
+  install -m755 ../Python-${pkgver}/Tools/i18n/{msgfmt,pygettext}.py "${pkgdir}"/usr/lib/python${_pybasever}/Tools/i18n/
+  install -m755 ../Python-${pkgver}/Tools/scripts/{README,*py} "${pkgdir}"/usr/lib/python${_pybasever}/Tools/scripts/
 
   # PEP668
   install -Dm644 "$srcdir"/EXTERNALLY-MANAGED -t "${pkgdir}/usr/lib/python${_pybasever}/"
@@ -147,7 +176,7 @@ package_python-tests() {
   pkgdesc="Regression tests packages for Python"
   depends=('python')
 
-  cd Python-${pkgver}
+  cd build-shared
 
   make DESTDIR="${pkgdir}" EXTRA_CFLAGS="$CFLAGS" libinstall
   cd "$pkgdir"/usr/lib/python*/
