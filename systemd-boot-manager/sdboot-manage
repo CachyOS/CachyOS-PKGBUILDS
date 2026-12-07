@@ -90,6 +90,11 @@ get_installed_kernels() {
         | sort
 }
 
+skip_kernel() {
+    local kernel="$1"
+    [[ "${kernel}" == "linux-cachyos-eac" ]]
+}
+
 check_preset() {
     local preset="/etc/mkinitcpio.d/${1}.preset"
     local -n start="$2" end="$3"
@@ -244,6 +249,10 @@ generate_uki_entries() {
     # Create presets for each installed kernel and build its UKI
     while read -r pkgver; do
         kernel="$(cat "/usr/lib/modules/${pkgver}/pkgbase")"
+        if skip_kernel "${kernel}"; then
+            echo "Skipping ${kernel}..."
+            continue
+        fi
         entry="${entry_root}/${kernel}.conf"
         fallback_entry="${entry_root}/${kernel}-fallback.conf"
         uki="${ESP}/EFI/Linux/${token}-${pkgver}.efi"
@@ -309,6 +318,10 @@ generate_regular_entries() {
     # Create entries for each installed kernel
     while read -r pkgver; do
         kernel="$(cat "/usr/lib/modules/${pkgver}/pkgbase")"
+        if skip_kernel "${kernel}"; then
+            echo "Skipping ${kernel}..."
+            continue
+        fi
 
         # Regenerate initramfs only if preset was changed before
         if check_preset "${kernel}" override_start override_end; then
