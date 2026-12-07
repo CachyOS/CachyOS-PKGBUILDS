@@ -25,7 +25,7 @@ sha256sums=('720052e2d620e234ecd8fa185b7c364d2fee503e6e61ad1184a93efd106bf31b'
             '14c0b67cfe116b430645c19d8c4759419657e6809dfa28f438c33a005245ad91'
             'ac4c90d62c44926e6d30d18d97767efc901076d4e0283ed812a349aece72f203'
             '7630e8245526ad80f703fac9900a1328588c503ce32b37b9f8811674fcda4a45'
-            'cf36cf2053e7dcebe220af47907b879b1b31bc8a7bb3fede2290eed510a6cffd')
+            'ebf069ce0ce3711669c23e6309f68c668e60c17a495b93b6029105d122dd8227')
 
 _make() {
   # PGO: keep code the training never reaches at normal -O3 instead of -Os
@@ -75,7 +75,16 @@ check() {
 
   local jobs
   jobs=$(expr "$MAKEFLAGS" : '.*\(-j[0-9]*\).*') || true
-  mkdir -p /dev/shm/git-test
+  # the test trash directories need well over 100 MiB at -j16, more with more
+  # jobs; a small /dev/shm (64 MiB is Docker's default) runs out of space and
+  # t0027-auto-crlf.sh then loops forever, so fall back to $srcdir
+  local root=/dev/shm/git-test shm_kib
+  shm_kib=$(df --output=avail -k /dev/shm 2>/dev/null | tail -n1) || true
+  if (( ${shm_kib:-0} < 2097152 )); then
+    root="$srcdir/git-test"
+  fi
+  rm -rf "$root"
+  mkdir -p "$root"
   # explicitly specify SHELL to avoid a test failure in t/t9903-bash-prompt.sh
   # which is caused by 'git rebase' trying to use builduser's SHELL inside the
   # build chroot (i.e.: /usr/bin/nologin)
@@ -84,7 +93,7 @@ check() {
     NO_SVN_TESTS=y \
     DEFAULT_TEST_TARGET=prove \
     GIT_PROVE_OPTS="$jobs -Q" \
-    GIT_TEST_OPTS="--root=/dev/shm/git-test" \
+    GIT_TEST_OPTS="--root=$root" \
     test
 }
 

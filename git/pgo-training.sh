@@ -9,6 +9,8 @@
 
 B=$1 SRC=$2 T=$3
 rm -rf "$T"; mkdir -p "$T/home"; cd "$T" || exit 0
+# makepkg exports GIT_CONFIG_GLOBAL=/dev/null and its own GIT_CONFIG_SYSTEM
+unset GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM
 export PATH="$B/bin-wrappers:$PATH" HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=pgo GIT_AUTHOR_EMAIL=pgo@localhost GIT_COMMITTER_NAME=pgo GIT_COMMITTER_EMAIL=pgo@localhost
 git config --global init.defaultBranch main
