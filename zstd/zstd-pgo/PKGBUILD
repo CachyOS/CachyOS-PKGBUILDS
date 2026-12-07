@@ -43,6 +43,10 @@ prepare() {
   sed '/if(ZSTD_BUILD_TESTS AND NOT ZSTD_BUILD_STATIC)/,/endif()/d' \
     -i build/cmake/CMakeModules/ZstdBuild.cmake
   sed 's/libzstd_static/libzstd_shared/g' -i build/cmake/tests/CMakeLists.txt
+  # PGO makes the row-based lazy match finders (levels 5-9, makepkg's -9) 2-8%
+  # slower, with or without profile data, so compile zstd_lazy.c without it
+  sed '/^file(GLOB CompressSources/a set_source_files_properties(${LIBRARY_DIR}/compress/zstd_lazy.c PROPERTIES COMPILE_OPTIONS "-fno-profile-use")' \
+    -i build/cmake/lib/CMakeLists.txt
 }
 
 build() {
@@ -103,9 +107,17 @@ build() {
   cmake-build/programs/zstd -b16i1
   cmake-build/programs/zstd -b19i1
 
+  # every level on real data: each level picks its own specialized match finder
+  # (strategy x search depth x min match), and an untrained one is treated as
+  # cold (-3% at level 8 when only a few levels were trained)
   local _lvl
-  for _lvl in --fast=4 -1 -3 -9 -19; do
-    cmake-build/programs/zstd -q -f -T0 "${_lvl}" "${_pgo_tmp}/corpus.tar" -o "${_pgo_tmp}/corpus.tar.zst"
+  for _lvl in --fast=4 --fast=1 -{1..19} "--ultra -20" "--ultra -22" "--long -3" "--long -9" "--long -19"; do
+    cmake-build/programs/zstd -q -f -T1 ${_lvl} "${_pgo_tmp}/corpus.tar" -o "${_pgo_tmp}/corpus.tar.zst"
+    cmake-build/programs/zstd -q -f -d "${_pgo_tmp}/corpus.tar.zst" -o "${_pgo_tmp}/corpus.out"
+  done
+  # multithreaded, as makepkg (-T0 -9) and pacman use it
+  for _lvl in -3 -9 -19; do
+    cmake-build/programs/zstd -q -f -T0 ${_lvl} "${_pgo_tmp}/corpus.tar" -o "${_pgo_tmp}/corpus.tar.zst"
     cmake-build/programs/zstd -q -f -d "${_pgo_tmp}/corpus.tar.zst" -o "${_pgo_tmp}/corpus.out"
   done
 
