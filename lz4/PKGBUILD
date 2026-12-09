@@ -4,7 +4,7 @@
 pkgname=lz4
 epoch=1
 pkgver=1.11.1
-pkgrel=2
+pkgrel=3
 pkgdesc='Extremely fast compression algorithm'
 arch=('x86_64')
 url='https://lz4.github.io/lz4/'
@@ -13,8 +13,18 @@ makedepends=('git' 'meson' 'ninja' 'llvm' 'clang')
 checkdepends=('diffutils')
 depends=('glibc')
 provides=('liblz4.so')
-source=("git+https://github.com/lz4/lz4.git#tag=v$pkgver")
-sha256sums=('aa0cfb1377f46ae4697892f16ac6b5ebda4f3ad66cc6db13b45682b20a4a65cf')
+source=("git+https://github.com/lz4/lz4.git#tag=v$pkgver"
+        xxhash-no-autovectorization.patch)
+sha256sums=('aa0cfb1377f46ae4697892f16ac6b5ebda4f3ad66cc6db13b45682b20a4a65cf'
+            '93c042377d042ae86a5da6f8a1869910d5eaf2f91f8788a5c47eaa2fa5f4362d')
+
+prepare() {
+  cd lz4
+  # Upstream b46d669 (after 1.11.1): with SSE4.1+ (x86-64-v2/v3/v4, znver4) the compiler
+  # auto-vectorizes the bundled XXH32 with slow pmulld; the content checksum then made
+  # `lz4 -d` 17-21% slower on x86-64-v3 and ~10% slower on znver4 than generic x86-64
+  patch -Np1 -i ../xxhash-no-autovectorization.patch
+}
 
 _meson_setup() {
   meson setup --prefix=/usr --buildtype=plain \
