@@ -1,16 +1,15 @@
 # Maintainer: Norbert Preining <norbert@preining.info>
 pkgname=intel-lpmd
 pkgver=0.1.1
-pkgrel=9
+pkgrel=10
 pkgdesc="Intel Low Power Mode Daemon"
 arch=('x86_64')
 url="https://github.com/cachyos/$pkgname"
 license=('GPL-2.0-or-later')
 backup=('etc/intel_lpmd/process_cpuset_user.xml')
+install=$pkgname.install
 makedepends=(
   git
-  automake
-  autoconf-archive
   gtk-doc
   glib2-devel
   systemd
@@ -18,9 +17,9 @@ makedepends=(
 depends=(
   glib2
   glibc
+  libgcc
   libnl
   libxml2
-  polkit
   systemd-libs
   upower
 )
@@ -29,17 +28,27 @@ sha256sums=('e1a58f612dbb1b088b575ffd6ed6775765f6fda04d895910bc79964bdf981e2c')
 
 prepare() {
 	cd "$pkgname"
-	./autogen.sh prefix=/usr sysconfdir=/etc localstatedir=/var sbindir=/usr/bin
+	# Let makepkg handle manpage compression and avoid running mandb during install.
+	sed -i '/^install-data-hook:/,+2d' Makefile.am
+	NO_CONFIGURE=1 ./autogen.sh
 }
 
 build() {
 	cd "$pkgname"
+	./configure \
+		--prefix=/usr \
+		--sysconfdir=/etc \
+		--sbindir=/usr/bin \
+		--localstatedir=/var \
+		--with-dbus-sys-dir=/usr/share/dbus-1/system.d
 	make
 }
 
 package() {
 	cd "$pkgname"
 	DESTDIR="$pkgdir" make install
+	# Upstream omitted Nova Lake config from data/Makefile.am lpmd_config_DATA.
+	install -Dm 644 -t "${pkgdir}/etc/intel_lpmd" data/intel_lpmd_config_F18_M1.xml
 	install -Dm 644 -t "${pkgdir}/usr/share/doc/${pkgname}" "$srcdir/${pkgname}"/README.md
 	install -Dm 644 -t "${pkgdir}/usr/share/doc/${pkgname}" "$srcdir/${pkgname}"/doc/WLT_proxy.md
 }
