@@ -79,6 +79,10 @@ for file in /usr/lib/sdboot-manage.conf.d/*.conf /etc/sdboot-manage.conf.d/*.con
     [ -f "${file}" ] && . "${file}"
 done
 
+is_chroot() {
+    [[ "$(stat -c %d:%i /)" != "$(stat -c %d:%i /proc/1/root/.)" ]]
+}
+
 get_entry_root() {
     echo -n "$ESP/loader/entries/"
 }
@@ -184,34 +188,43 @@ append_initrd_entries() {
 }
 
 generate_cmdline() {
-    srcdev="$(findmnt -no SOURCE /)"
+    local srcdev \
+        srcdev_uuid \
+        srcdev_partuuid \
+        srcdev_fsroot \
+        root_fstype \
+        cryptdevice_uuid \
+        cmdline="" \
+        key \
+        value
+    local -A params=()
+    local -A filtred=()
+
+    srcdev="$(findmnt -vno SOURCE /)"
     srcdev_uuid="$(findmnt -no UUID /)"
     srcdev_partuuid="$(findmnt -no PARTUUID /)"
     srcdev_fsroot="$(findmnt -no FSROOT /)"
     root_fstype="$(findmnt -no FSTYPE /)"
 
-    if [ -n "$srcdev_uuid" ]; then
-        sdoptions="root=UUID=${srcdev_uuid} rw"
-    elif [ -n "$srcdev_partuuid" ]; then
-        sdoptions="root=PARTUUID=${srcdev_partuuid} rw"
-    else
-        sdoptions="root=${srcdev} rw"
-    fi
+    [[ -n "$srcdev" && -b "$srcdev" ]] && params["root"]="${srcdev}"
+    [[ -n "$srcdev_uuid" && -b "$srcdev" ]] && params["root=UUID"]="${srcdev_uuid}"
+    [[ -n "$srcdev_partuuid" && -b "$srcdev" ]] && params["root=PARTUUID"]="${srcdev_partuuid}"
 
     # generate an appropriate options line
     case "${root_fstype}" in
         zfs)
-            sdoptions="zfs=${srcdev} rw"
+            params["zfs"]="${srcdev}"
             ;;
         btrfs)
-            sdoptions+=" rootflags=subvol=${srcdev_fsroot}"
+            params["rootflags=subvol"]="$(is_chroot && echo "/@" || echo "$srcdev_fsroot")"
             ;;
     esac
 
     # Search for a crypt device
     top_level_uuid="${srcdev_uuid}"
+
     # get the UUID for the crypt root - requires special handling for zfs
-    if [ "${root_fstype}" = "zfs" ]; then
+    if [[ "${root_fstype}" == "zfs" ]]; then
         zpool="${srcdev%%/*}"
         zpool_device="$(zpool status -LP "${zpool}" | grep "/dev/" | awk '{print $1}')"
         top_level_uuid="$(lsblk -no UUID "${zpool_device}")"
@@ -219,18 +232,40 @@ generate_cmdline() {
 
     # now that we have the UUID search all the devices above it to find a cryptroot
     while read -r devname devtype; do
-        if [ "$devtype" = "crypt" ]; then
+        if [[ "$devtype" == "crypt" ]]; then
             # handle cryptdevice
             cryptdevice_uuid="$(blkid -o value -s UUID "$(cryptsetup status "${devname}" | grep device | awk '{print $2}')")"
             if grep -q '^HOOKS=\(.*sd-encrypt.*\)$' /etc/mkinitcpio.conf 2>/dev/null; then
-                sdoptions+=" rd.luks.name=${cryptdevice_uuid}=${devname}"
+                params["rd.luks.name=${cryptdevice_uuid}"]="${devname}"
             else
-                sdoptions+=" cryptdevice=UUID=${cryptdevice_uuid}:${devname}"
+                params["cryptdevice=UUID"]="${cryptdevice_uuid}:${devname}"
             fi
         fi
     done < <(lsblk -nslo NAME,TYPE /dev/disk/by-uuid/"${top_level_uuid}" 2>/dev/null)
 
-    echo "${sdoptions} ${LINUX_OPTIONS}"
+    if [[ -s /etc/kernel/cmdline ]]; then
+        while read -r param; do
+            [[ -n "$param" ]] || continue
+            key="${param%=*}"
+            value="${param#*=}"
+            expected="${params["$key"]:-}"
+
+            if [[ -n "$expected" && "$value" != "$expected" ]]; then
+                cmdline+="${key}=${expected} "
+                filtred["${key%%=*}"]="1"
+            else
+                cmdline+="$param "
+            fi
+        done < <(tr ' \0' '\n' < /etc/kernel/cmdline)
+    fi
+
+    while read -r key; do
+        [[ -n "${filtred["${key%%=*}"]:-}" ]] && continue
+        cmdline+="${key}=${params["$key"]} "
+        filtred["${key%%=*}"]="1"
+    done < <(echo "${!params[@]}" | tr ' ' '\n' | sort -r)
+
+    echo "${cmdline%% } ${LINUX_OPTIONS}"
 }
 
 generate_uki_entries() {
@@ -304,16 +339,7 @@ generate_regular_entries() {
         done < <(LC_ALL=C.UTF-8 find "${ESP}/loader/entries" -type f -name "*.conf")
     fi
 
-    if [[ -s "/etc/kernel/cmdline" ]]; then
-        cmdline="$(cat /etc/kernel/cmdline)"
-    fi
-
-    # Fallback
-    if [[ -z "${cmdline:-}" ]]; then
-        cmdline="$(generate_cmdline)"
-    else
-        cmdline="${cmdline} ${LINUX_OPTIONS}"
-    fi
+    cmdline="$(generate_cmdline)"
 
     # Create entries for each installed kernel
     while read -r pkgver; do
