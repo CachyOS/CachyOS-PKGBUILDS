@@ -8,10 +8,14 @@ Upstream commits included:
 - 2ef56758a54f [X86][Znver4] Remove scheduling override for VPSHUFBITQMBZ128rr (#247247)
 - 2076d7781173 [X86] Remove znver4 override for VFMSUB231SSZrkz_Int (#249770)
 - bbbd9d39d274 [X86][Znver4] Fix Scalar WriteFMA resource throughput (#248233)
+- 2488e6bb325d [X86][Znver4] Fix WriteMove throughput and remove Zn4WriteMaterialize32bitImm override (#250264)
 
 Note: The llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512.s hunks from
 #249770 and #248233 are omitted because LLVM 23.1.5 does not include scalar
-AVX-512 FMA instructions in that test file.
+AVX-512 FMA instructions in that test file. The
+llvm/test/tools/llvm-mca/X86/Znver4/resources-x86_64.s hunks from #250264 are
+omitted because LLVM 23.1.5 does not include the mov immediate / segment
+register instructions in that test file.
 
 diff --git a/llvm/lib/Target/X86/X86ScheduleZnver3.td b/llvm/lib/Target/X86/X86ScheduleZnver3.td
 index 044b77f..f4d117e 100644
@@ -54,10 +58,33 @@ index 044b77f..f4d117e 100644
  defm : Zn3WriteResIntPair<WriteIMul64Imm, [Zn3Multiplier], 3, [1], 1>; // Integer 64-bit multiplication by immediate.
  defm : Zn3WriteResIntPair<WriteIMul64Reg, [Zn3Multiplier], 3, [1], 1>; // Integer 64-bit multiplication by register.
 diff --git a/llvm/lib/Target/X86/X86ScheduleZnver4.td b/llvm/lib/Target/X86/X86ScheduleZnver4.td
-index ac4d31d..09ee6c1 100644
+index ac4d31d..8d0283c 100644
 --- a/llvm/lib/Target/X86/X86ScheduleZnver4.td
 +++ b/llvm/lib/Target/X86/X86ScheduleZnver4.td
-@@ -573,14 +573,7 @@ def Zn4WritePDEP_PEXT : SchedWriteRes<[Zn4ALU1]> {
+@@ -518,7 +518,7 @@ def : InstRW<[Zn4WriteMOVSlow], (instrs MOV8rm, MOV8rm_NOREX, MOV16rm, MOVSX16rm
+ 
+ defm : Zn4WriteResInt<WriteStore, [Zn4AGU012, Zn4Store], Znver4Model.StoreLatency, [1, 2], 1>;
+ defm : Zn4WriteResInt<WriteStoreNT, [Zn4AGU012, Zn4Store], Znver4Model.StoreLatency, [1, 2], 1>;
+-defm : Zn4WriteResInt<WriteMove, [Zn4ALU0123], 1, [4], 1>;
++defm : Zn4WriteResInt<WriteMove, [Zn4ALU0123], 1, [1], 1>;
+ 
+ // Treat misc copies as a move.
+ def : InstRW<[WriteMove], (instrs COPY)>;
+@@ -558,13 +558,6 @@ def Zn4WriteMoveExtend : SchedWriteRes<[Zn4ALU0123]> {
+ }
+ def : InstRW<[Zn4WriteMoveExtend], (instrs MOVSX16rr16, MOVSX16rr32, MOVZX16rr16, MOVSX16rr8, MOVZX16rr8)>;
+ 
+-def Zn4WriteMaterialize32bitImm: SchedWriteRes<[Zn4ALU0123]> {
+-  let Latency = 1;
+-  let ReleaseAtCycles = [2];
+-  let NumMicroOps = 1;
+-}
+-def : InstRW<[Zn4WriteMaterialize32bitImm], (instrs MOV32ri, MOV32ri_alt, MOV64ri32)>;
+-
+ def Zn4WritePDEP_PEXT : SchedWriteRes<[Zn4ALU1]> {
+   let Latency = 3;
+   let ReleaseAtCycles = [1];
+@@ -573,14 +566,7 @@ def Zn4WritePDEP_PEXT : SchedWriteRes<[Zn4ALU1]> {
  def : InstRW<[Zn4WritePDEP_PEXT], (instrs PDEP32rr, PDEP64rr,
                                            PEXT32rr, PEXT64rr)>;
  
@@ -73,7 +100,7 @@ index ac4d31d..09ee6c1 100644
  
  // This is for simple LEAs with one or two input operands.
  defm : Zn4WriteResInt<WriteLEA, [Zn4AGU012], 1, [1], 1>;     // LEA instructions can't fold loads.
-@@ -623,15 +616,15 @@ def Zn4SlowLEA16r : SchedWriteRes<[Zn4ALU0123]> {
+@@ -623,15 +609,15 @@ def Zn4SlowLEA16r : SchedWriteRes<[Zn4ALU0123]> {
  def : InstRW<[Zn4SlowLEA16r], (instrs LEA16r)>;
  
  // Integer multiplication
@@ -93,7 +120,7 @@ index ac4d31d..09ee6c1 100644
  defm : Zn4WriteResIntPair<WriteMULX64, [Zn4Multiplier], 3, [1], 2>;    // Integer 32-bit Unsigned Multiply Without Affecting Flags.
  defm : Zn4WriteResIntPair<WriteIMul64Imm, [Zn4Multiplier], 3, [1], 1>; // Integer 64-bit multiplication by immediate.
  defm : Zn4WriteResIntPair<WriteIMul64Reg, [Zn4Multiplier], 3, [1], 1>; // Integer 64-bit multiplication by register.
-@@ -946,7 +939,7 @@ defm : Zn4WriteResXMMPair<WriteFRsqrt, [Zn4FPFDiv], 4, [1], 1>;  // Floating poi
+@@ -946,7 +932,7 @@ defm : Zn4WriteResXMMPair<WriteFRsqrt, [Zn4FPFDiv], 4, [1], 1>;  // Floating poi
  defm : Zn4WriteResXMMPair<WriteFRsqrtX, [Zn4FPFDiv], 4, [1], 1>; // Floating point reciprocal square root estimate (XMM).
  defm : Zn4WriteResYMMPair<WriteFRsqrtY, [Zn4FPFDiv], 4, [1], 1>; // Floating point reciprocal square root estimate (YMM).
  defm : Zn4WriteResZMMPair<WriteFRsqrtZ, [Zn4FPFDiv], 5, [2], 1>; // Floating point reciprocal square root estimate (ZMM).
@@ -102,7 +129,7 @@ index ac4d31d..09ee6c1 100644
  defm : Zn4WriteResXMMPair<WriteFMAX, [Zn4FPFMul01], 4, [1], 1>; // Fused Multiply Add (XMM).
  defm : Zn4WriteResYMMPair<WriteFMAY, [Zn4FPFMul01], 4, [1], 1>; // Fused Multiply Add (YMM).
  defm : Zn4WriteResZMMPair<WriteFMAZ, [Zn4FPFMul01], 4, [2], 1>; // Fused Multiply Add (ZMM).
-@@ -1598,11 +1591,9 @@ def : InstRW<[Zn4WriteSHIFTrr], (instregex
+@@ -1598,11 +1584,9 @@ def : InstRW<[Zn4WriteSHIFTrr], (instregex
          "(V?)P(SLL|SRL|SRA)(D|Q|W|DQ)(Y?|Z?|Z128?|Z256?)(rr|rrk|rrkz)",
          "(V?)P(SLL|SRL|SRA)DQYri",
          "(V?)P(SLL|SRL)DQ(Z?|Z256?)ri",
@@ -115,7 +142,7 @@ index ac4d31d..09ee6c1 100644
  	)>;
  
  def Zn4WriteSHIFTri: SchedWriteRes<[Zn4FPFMisc01]> {
-@@ -1952,7 +1943,7 @@ def Zn4WriteVZeroIdiomALUZ : SchedWriteVariant<[
+@@ -1952,7 +1936,7 @@ def Zn4WriteVZeroIdiomALUZ : SchedWriteVariant<[
      SchedVar<MCSchedPredicate<ZeroIdiomPredicate>, [Zn4WriteZeroLatency]>,
      SchedVar<NoSchedPred,                          [WriteVecALUZ]>
  ]>;
@@ -1105,7 +1132,7 @@ index 7242374..a851e80 100644
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50    -      -     0.50    -      -      -      -      -      -      -      -      -      -      -     vpshufbitqmb	%ymm16, %ymm17, %k2
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50    -      -     0.50   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpshufbitqmb	(%rdi), %ymm17, %k2
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512bw.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512bw.s
-index ffdfe3f..0386119 100644
+index ffdfe3f..06c520c 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512bw.s
 +++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512bw.s
 @@ -802,11 +802,11 @@ vpunpcklwd        (%rax), %zmm17, %zmm19 {z}{k1}
@@ -1122,6 +1149,17 @@ index ffdfe3f..0386119 100644
  # CHECK-NEXT:  1      8     0.50    *                   vpcmpgtw	(%rax), %zmm1, %k2
  # CHECK-NEXT:  1      1     0.50                        vpcmpgtw	%zmm0, %zmm1, %k2 {%k3}
  # CHECK-NEXT:  1      8     0.50    *                   vpcmpgtw	(%rax), %zmm1, %k2 {%k3}
+@@ -908,8 +908,8 @@ vpunpcklwd        (%rax), %zmm17, %zmm19 {z}{k1}
+ # CHECK-NEXT:  1      8     0.50    *                   vpminuw	(%rax), %zmm17, %zmm19 {%k1}
+ # CHECK-NEXT:  1      1     0.50                        vpminuw	%zmm16, %zmm17, %zmm19 {%k1} {z}
+ # CHECK-NEXT:  1      8     0.50    *                   vpminuw	(%rax), %zmm17, %zmm19 {%k1} {z}
+-# CHECK-NEXT:  1      1     1.00                        vpmovb2m	%zmm0, %k0
+-# CHECK-NEXT:  1      1     1.00                        vpmovw2m	%zmm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovb2m	%zmm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovw2m	%zmm0, %k0
+ # CHECK-NEXT:  1      0     0.17                        vpmovm2b	%k0, %zmm0
+ # CHECK-NEXT:  1      0     0.17                        vpmovm2w	%k0, %zmm0
+ # CHECK-NEXT:  1      4     1.00                        vpmovsxbw	%ymm16, %zmm19
 @@ -965,11 +965,11 @@ vpunpcklwd        (%rax), %zmm17, %zmm19 {z}{k1}
  # CHECK-NEXT:  1      10    1.00    *                   vpmullw	(%rax), %zmm17, %zmm19 {%k1} {z}
  # CHECK-NEXT:  1      4     1.00                        vpsadbw	%zmm16, %zmm17, %zmm19
@@ -1160,7 +1198,7 @@ index ffdfe3f..0386119 100644
  # CHECK:      Resource pressure per iteration:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
 -# CHECK-NEXT: 0.67   0.67   0.67   2.00   2.00   2.00   2.00    -     177.50 303.00 268.50 161.00 123.00 123.00 6.00   77.33  77.33  77.33  75.33  75.33  75.33  3.00   3.00
-+# CHECK-NEXT: 0.67   0.67   0.67   2.00   2.00   2.00   2.00    -     175.50 304.00 272.50 162.00 123.00 123.00 6.00   77.33  77.33  77.33  75.33  75.33  75.33  3.00   3.00
++# CHECK-NEXT: 0.67   0.67   0.67   0.50   0.50   0.50   0.50    -     175.50 304.00 272.50 162.00 123.00 123.00 6.00   77.33  77.33  77.33  75.33  75.33  75.33  3.00   3.00
  
  # CHECK:      Resource pressure by instruction:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
@@ -1178,6 +1216,17 @@ index ffdfe3f..0386119 100644
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpcmpgtw	(%rax), %zmm1, %k2
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -     vpcmpgtw	%zmm0, %zmm1, %k2 {%k3}
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpcmpgtw	(%rax), %zmm1, %k2 {%k3}
+@@ -1443,8 +1443,8 @@ vpunpcklwd        (%rax), %zmm17, %zmm19 {z}{k1}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpminuw	(%rax), %zmm17, %zmm19 {%k1}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -     vpminuw	%zmm16, %zmm17, %zmm19 {%k1} {z}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpminuw	(%rax), %zmm17, %zmm19 {%k1} {z}
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovb2m	%zmm0, %k0
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovw2m	%zmm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovb2m	%zmm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovw2m	%zmm0, %k0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2b	%k0, %zmm0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2w	%k0, %zmm0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -     vpmovsxbw	%ymm16, %zmm19
 @@ -1500,11 +1500,11 @@ vpunpcklwd        (%rax), %zmm17, %zmm19 {z}{k1}
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00    -      -     1.00   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpmullw	(%rax), %zmm17, %zmm19 {%k1} {z}
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -     vpsadbw	%zmm16, %zmm17, %zmm19
@@ -1212,9 +1261,24 @@ index ffdfe3f..0386119 100644
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -     vpsubw	%zmm16, %zmm17, %zmm19 {%k1}
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpsubw	(%rax), %zmm17, %zmm19 {%k1}
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512bwvl.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512bwvl.s
-index 79f2cb4..61f6807 100644
+index 79f2cb4..b46188a 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512bwvl.s
 +++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512bwvl.s
+@@ -1602,10 +1602,10 @@ vpunpcklwd         (%rax), %ymm17, %ymm19 {z}{k1}
+ # CHECK-NEXT:  1      8     0.50    *                   vpminuw	(%rax), %ymm17, %ymm19 {%k1}
+ # CHECK-NEXT:  1      1     0.25                        vpminuw	%ymm16, %ymm17, %ymm19 {%k1} {z}
+ # CHECK-NEXT:  1      8     0.50    *                   vpminuw	(%rax), %ymm17, %ymm19 {%k1} {z}
+-# CHECK-NEXT:  1      1     1.00                        vpmovb2m	%xmm0, %k0
+-# CHECK-NEXT:  1      1     1.00                        vpmovw2m	%xmm0, %k0
+-# CHECK-NEXT:  1      1     1.00                        vpmovb2m	%ymm0, %k0
+-# CHECK-NEXT:  1      1     1.00                        vpmovw2m	%ymm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovb2m	%xmm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovw2m	%xmm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovb2m	%ymm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovw2m	%ymm0, %k0
+ # CHECK-NEXT:  1      0     0.17                        vpmovm2b	%k0, %xmm0
+ # CHECK-NEXT:  1      0     0.17                        vpmovm2w	%k0, %xmm0
+ # CHECK-NEXT:  1      0     0.17                        vpmovm2b	%k0, %ymm0
 @@ -1716,17 +1716,17 @@ vpunpcklwd         (%rax), %ymm17, %ymm19 {z}{k1}
  # CHECK-NEXT:  1      10    0.50    *                   vpsadbw	(%rax), %xmm17, %xmm19
  # CHECK-NEXT:  1      3     0.50                        vpsadbw	%ymm16, %ymm17, %ymm19
@@ -1244,10 +1308,25 @@ index 79f2cb4..61f6807 100644
  # CHECK:      Resource pressure per iteration:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
 -# CHECK-NEXT:  -      -      -     4.00   4.00   4.00   4.00    -     233.00 396.50 285.50 140.00 226.00 226.00 8.00   150.67 150.67 150.67 148.00 148.00 148.00 4.00   4.00
-+# CHECK-NEXT:  -      -      -     4.00   4.00   4.00   4.00    -     227.00 393.50 288.50 140.00 226.00 226.00 8.00   150.67 150.67 150.67 148.00 148.00 148.00 4.00   4.00
++# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -     227.00 393.50 288.50 140.00 226.00 226.00 8.00   150.67 150.67 150.67 148.00 148.00 148.00 4.00   4.00
  
  # CHECK:      Resource pressure by instruction:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
+@@ -2556,10 +2556,10 @@ vpunpcklwd         (%rax), %ymm17, %ymm19 {z}{k1}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpminuw	(%rax), %ymm17, %ymm19 {%k1}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -     vpminuw	%ymm16, %ymm17, %ymm19 {%k1} {z}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpminuw	(%rax), %ymm17, %ymm19 {%k1} {z}
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovb2m	%xmm0, %k0
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovw2m	%xmm0, %k0
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovb2m	%ymm0, %k0
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovw2m	%ymm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovb2m	%xmm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovw2m	%xmm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovb2m	%ymm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovw2m	%ymm0, %k0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2b	%k0, %xmm0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2w	%k0, %xmm0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2b	%k0, %ymm0
 @@ -2670,17 +2670,17 @@ vpunpcklwd         (%rax), %ymm17, %ymm19 {z}{k1}
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpsadbw	(%rax), %xmm17, %xmm19
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -     vpsadbw	%ymm16, %ymm17, %ymm19
@@ -1272,6 +1351,84 @@ index 79f2cb4..61f6807 100644
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpshufb	(%rax), %ymm17, %ymm19 {%k1} {z}
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -     vpshufhw	$0, %xmm16, %xmm19
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpshufhw	$0, (%rax), %xmm19
+diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dq.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dq.s
+index 4740080..bd30f28 100644
+--- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dq.s
++++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dq.s
+@@ -745,8 +745,8 @@ vxorps            (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
+ # CHECK-NEXT:  1      8     1.50    *                   vpinsrq	$1, (%rax), %xmm16, %xmm19
+ # CHECK-NEXT:  1      0     0.17                        vpmovm2d	%k0, %zmm0
+ # CHECK-NEXT:  1      0     0.17                        vpmovm2q	%k0, %zmm0
+-# CHECK-NEXT:  1      1     1.00                        vpmovd2m	%zmm0, %k0
+-# CHECK-NEXT:  1      1     1.00                        vpmovq2m	%zmm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovd2m	%zmm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovq2m	%zmm0, %k0
+ # CHECK-NEXT:  1      3     1.00                        vpmullq	%zmm16, %zmm17, %zmm19
+ # CHECK-NEXT:  1      10    1.00    *                   vpmullq	(%rax), %zmm17, %zmm19
+ # CHECK-NEXT:  1      3     1.00                        vpmullq	%zmm16, %zmm17, %zmm19 {%k1}
+@@ -883,7 +883,7 @@ vxorps            (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
+ 
+ # CHECK:      Resource pressure per iteration:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
+-# CHECK-NEXT: 0.33   0.33   0.33   2.00   2.00   2.00   2.00    -     86.00  135.00 313.50 312.50 113.50 113.50 10.00  71.33  71.33  71.33  68.00  68.00  68.00  5.00   5.00
++# CHECK-NEXT: 0.33   0.33   0.33   0.50   0.50   0.50   0.50    -     86.00  135.00 313.50 312.50 113.50 113.50 10.00  71.33  71.33  71.33  68.00  68.00  68.00  5.00   5.00
+ 
+ # CHECK:      Resource pressure by instruction:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
+@@ -1165,8 +1165,8 @@ vxorps            (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -     1.50   1.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpinsrq	$1, (%rax), %xmm16, %xmm19
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2d	%k0, %zmm0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2q	%k0, %zmm0
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovd2m	%zmm0, %k0
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovq2m	%zmm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovd2m	%zmm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovq2m	%zmm0, %k0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00    -      -     1.00    -      -      -      -      -      -      -      -      -      -      -     vpmullq	%zmm16, %zmm17, %zmm19
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00    -      -     1.00   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpmullq	(%rax), %zmm17, %zmm19
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00    -      -     1.00    -      -      -      -      -      -      -      -      -      -      -     vpmullq	%zmm16, %zmm17, %zmm19 {%k1}
+diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dqvl.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dqvl.s
+index 2183462..cfae864 100644
+--- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dqvl.s
++++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dqvl.s
+@@ -961,10 +961,10 @@ vxorps            (%rax){1to8}, %ymm17, %ymm19 {z}{k1}
+ # CHECK-NEXT:  1      0     0.17                        vpmovm2q	%k0, %xmm0
+ # CHECK-NEXT:  1      0     0.17                        vpmovm2d	%k0, %ymm0
+ # CHECK-NEXT:  1      0     0.17                        vpmovm2q	%k0, %ymm0
+-# CHECK-NEXT:  1      1     1.00                        vpmovd2m	%xmm0, %k0
+-# CHECK-NEXT:  1      1     1.00                        vpmovq2m	%xmm0, %k0
+-# CHECK-NEXT:  1      1     1.00                        vpmovd2m	%ymm0, %k0
+-# CHECK-NEXT:  1      1     1.00                        vpmovq2m	%ymm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovd2m	%xmm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovq2m	%xmm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovd2m	%ymm0, %k0
++# CHECK-NEXT:  1      1     0.25                        vpmovq2m	%ymm0, %k0
+ # CHECK-NEXT:  1      1     0.25                        vorpd	%xmm16, %xmm17, %xmm19
+ # CHECK-NEXT:  1      8     0.50    *                   vorpd	(%rax), %xmm17, %xmm19
+ # CHECK-NEXT:  1      8     0.50    *                   vorpd	(%rax){1to2}, %xmm17, %xmm19
+@@ -1149,7 +1149,7 @@ vxorps            (%rax){1to8}, %ymm17, %ymm19 {z}{k1}
+ 
+ # CHECK:      Resource pressure per iteration:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
+-# CHECK-NEXT:  -      -      -     4.00   4.00   4.00   4.00    -     66.00  96.00  240.00 240.00 167.50 167.50 4.00   111.67 111.67 111.67 110.33 110.33 110.33 2.00   2.00
++# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -     66.00  96.00  240.00 240.00 167.50 167.50 4.00   111.67 111.67 111.67 110.33 110.33 110.33 2.00   2.00
+ 
+ # CHECK:      Resource pressure by instruction:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
+@@ -1515,10 +1515,10 @@ vxorps            (%rax){1to8}, %ymm17, %ymm19 {z}{k1}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2q	%k0, %xmm0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2d	%k0, %ymm0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2q	%k0, %ymm0
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovd2m	%xmm0, %k0
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovq2m	%xmm0, %k0
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovd2m	%ymm0, %k0
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovq2m	%ymm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovd2m	%xmm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovq2m	%xmm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovd2m	%ymm0, %k0
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovq2m	%ymm0, %k0
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -     vorpd	%xmm16, %xmm17, %xmm19
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vorpd	(%rax), %xmm17, %xmm19
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vorpd	(%rax){1to2}, %xmm17, %xmm19
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-fma.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-fma.s
 index 1d9272f..c5150da 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-fma.s
@@ -2139,3 +2296,82 @@ index bd2a8d4..24f4233 100644
  # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     scasb	%es:(%rdi), %al
  # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     scasw	%es:(%rdi), %ax
  # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     scasl	%es:(%rdi), %eax
+diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-x87.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-x87.s
+index f366a47..abbb1dc 100644
+--- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-x87.s
++++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-x87.s
+@@ -275,7 +275,7 @@ fyl2xp1
+ # CHECK-NEXT:  1      1     1.00           *      U     fisttps	(%edx)
+ # CHECK-NEXT:  1      1     1.00           *      U     fisttpl	(%ecx)
+ # CHECK-NEXT:  1      1     1.00           *      U     fisttpll	(%eax)
+-# CHECK-NEXT:  1      1     1.00                  U     fld	%st(0)
++# CHECK-NEXT:  1      1     0.25                  U     fld	%st(0)
+ # CHECK-NEXT:  1      5     0.33    *             U     flds	(%edx)
+ # CHECK-NEXT:  1      5     0.33    *             U     fldl	(%ecx)
+ # CHECK-NEXT:  1      5     0.33    *             U     fldt	(%eax)
+@@ -308,10 +308,10 @@ fyl2xp1
+ # CHECK-NEXT:  100    100   25.00                 U     fsin
+ # CHECK-NEXT:  100    100   25.00                 U     fsincos
+ # CHECK-NEXT:  1      22    23.00                 U     fsqrt
+-# CHECK-NEXT:  1      1     1.00                  U     fst	%st(0)
++# CHECK-NEXT:  1      1     0.25                  U     fst	%st(0)
+ # CHECK-NEXT:  1      1     1.00           *      U     fsts	(%edx)
+ # CHECK-NEXT:  1      1     1.00           *      U     fstl	(%ecx)
+-# CHECK-NEXT:  1      1     1.00                  U     fstp	%st(0)
++# CHECK-NEXT:  1      1     0.25                  U     fstp	%st(0)
+ # CHECK-NEXT:  1      1     1.00           *      U     fstpl	(%edx)
+ # CHECK-NEXT:  1      1     1.00           *      U     fstpl	(%ecx)
+ # CHECK-NEXT:  1      1     1.00           *      U     fstpt	(%eax)
+@@ -347,8 +347,8 @@ fyl2xp1
+ # CHECK-NEXT:  1      3     1.00                  U     fucompi	%st(3), %st
+ # CHECK-NEXT:  100    100   25.00                 U     wait
+ # CHECK-NEXT:  2      1     1.00                  U     fxam
+-# CHECK-NEXT:  1      1     1.00                  U     fxch	%st(1)
+-# CHECK-NEXT:  1      1     1.00                  U     fxch	%st(3)
++# CHECK-NEXT:  1      1     0.25                  U     fxch	%st(1)
++# CHECK-NEXT:  1      1     0.25                  U     fxch	%st(3)
+ # CHECK-NEXT:  100    100   25.00   *      *      U     fxrstor	(%eax)
+ # CHECK-NEXT:  100    100   25.00   *      *      U     fxsave	(%eax)
+ # CHECK-NEXT:  100    100   25.00                 U     fxtract
+@@ -382,7 +382,7 @@ fyl2xp1
+ 
+ # CHECK:      Resource pressure per iteration:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
+-# CHECK-NEXT: 10.67  10.67  10.67  861.50 861.50 861.50 861.50  -     137.00 204.00 120.00 119.00 13.50  13.50   -     24.00  24.00  24.00  15.33  15.33  15.33  13.00  13.00
++# CHECK-NEXT: 10.67  10.67  10.67  857.75 857.75 857.75 857.75  -     137.00 204.00 120.00 119.00 13.50  13.50   -     24.00  24.00  24.00  15.33  15.33  15.33  13.00  13.00
+ 
+ # CHECK:      Resource pressure by instruction:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
+@@ -455,7 +455,7 @@ fyl2xp1
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.67   0.67   0.67    -      -      -     1.00   1.00   fisttps	(%edx)
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.67   0.67   0.67    -      -      -     1.00   1.00   fisttpl	(%ecx)
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.67   0.67   0.67    -      -      -     1.00   1.00   fisttpll	(%eax)
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fld	%st(0)
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fld	%st(0)
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     flds	(%edx)
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     fldl	(%ecx)
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     fldt	(%eax)
+@@ -488,10 +488,10 @@ fyl2xp1
+ # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fsin
+ # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fsincos
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     23.00   -      -      -      -      -      -      -      -      -      -      -      -      -     fsqrt
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fst	%st(0)
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fst	%st(0)
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.67   0.67   0.67    -      -      -     1.00   1.00   fsts	(%edx)
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.67   0.67   0.67    -      -      -     1.00   1.00   fstl	(%ecx)
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fstp	%st(0)
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fstp	%st(0)
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.67   0.67   0.67    -      -      -     1.00   1.00   fstpl	(%edx)
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.67   0.67   0.67    -      -      -     1.00   1.00   fstpl	(%ecx)
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.67   0.67   0.67    -      -      -     1.00   1.00   fstpt	(%eax)
+@@ -527,8 +527,8 @@ fyl2xp1
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     fucompi	%st(3), %st
+ # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     wait
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -     fxam
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fxch	%st(1)
+-# CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fxch	%st(3)
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fxch	%st(1)
++# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fxch	%st(3)
+ # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fxrstor	(%eax)
+ # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fxsave	(%eax)
+ # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     fxtract
