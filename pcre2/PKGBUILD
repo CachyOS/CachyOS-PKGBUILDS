@@ -1,0 +1,117 @@
+# Maintainer: Felix Yan <felixonmars@archlinux.org>
+# Contributor: Mateusz 'mrlemux' Lemusisk mrlemux at gmail dotcom
+# Based on the pcre package by Sébastien "Seblu" Luttringer
+# Contributor: Allan McRae <allan@archlinux.org>
+# Contributor: Eric Belanger <eric@archlinux.org>
+# Contributor: John Proctor <jproctor@prium.net>
+
+pkgname=pcre2
+pkgver=10.49
+pkgrel=2
+pkgdesc='A library that implements Perl 5-style regular expressions. 2nd version'
+arch=(x86_64)
+url='https://github.com/PCRE2Project/pcre2'
+license=(
+  BSD-2-Clause
+  'BSD-3-Clause WITH PCRE2-exception'
+)
+depends=(
+  bzip2
+  glibc
+  readline
+  zlib
+)
+makedepends=(git clang compiler-rt llvm lld)
+optdepends=('sh: for pcre2-config')
+provides=(libpcre2-{8,16,32,posix}.so)
+options=(staticlibs !lto)
+source=(
+  $pkgname::git+$url?signed#tag=$pkgname-$pkgver
+  sljit::git+https://github.com/zherczeg/sljit.git
+)
+sha512sums=('3112ecb32bcbb8840c70e263915d0a690ae2cbc6b5160ff05d96419353290d5e2740a9dd4f7d59fff697bab58695751fedd3b665a7649e2b7c3af417d7f74698'
+            'SKIP')
+b2sums=('120754ca82467149bfb02c6b3f778a25c7a65b968ac358e01b1cdbb9114805a1e75585e049c8a25e0f6723a314798e39f6caa97a55aef3ce9d84e60566859592'
+        'SKIP')
+validpgpkeys=(
+  45F68D54BBE23FB3039B46E59766E084FB0F43D8  # Philip Hazel <ph10@hermes.cam.ac.uk>
+  A95536204A3BB489715231282A98E77EB6F24CA8  # Nicholas Wilson <nicholas@nicholaswilson.me.uk>
+)
+
+prepare() {
+  cd $pkgname
+
+  git submodule init
+  git config submodule."deps/sljit".url ../sljit
+  git -c protocol.file.allow=always submodule update
+
+  ./autogen.sh
+
+  # extract licenses
+  cp -v deps/sljit/LICENSE ../BSD-2-Clause.txt
+  sed -n '70,94p' LICENCE.md > ../BSD-3-Clause.txt
+  sed -n '100,104p' LICENCE.md > ../PCRE2-exception.txt
+}
+
+build() {
+  local configure_options=(
+    --enable-jit
+    --enable-pcre2-16
+    --enable-pcre2-32
+    --enable-pcre2grep-libbz2
+    --enable-pcre2grep-libz
+    --enable-pcre2test-libreadline
+    --prefix=/usr
+  )
+
+  cd $pkgname
+
+  export CFLAGS="${CFLAGS/-O3/-O2}"
+  export CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib NM=llvm-nm
+  export LDFLAGS+=" -fuse-ld=lld"
+  local raw profile="$srcdir/pcre2.profdata"
+  raw=$(mktemp -d "$srcdir/pcre2-prof.XXXXXXXX")
+
+  # Keep configure probes out of the training profile.
+  CFLAGS="$CFLAGS -fprofile-generate" LDFLAGS="$LDFLAGS -fprofile-generate" \
+    ./configure "${configure_options[@]}"
+  make clean
+  make pcre2test pcre2grep
+  (
+    export LLVM_PROFILE_FILE="$raw/%m.profraw"
+    # RunTest exercises all three widths, with and without JIT, including UTF and DFA.
+    ./RunTest 1 4 6 17 18 26
+    local opt
+    for opt in --no-jit --utf; do
+      ./pcre2grep "$opt" -h -o -e '\b[A-Za-z_][A-Za-z0-9_]*\s*\(' -e '\b[0-9]+(?:\.[0-9]+)*\b' src/*.c > /dev/null
+      ./pcre2grep "$opt" -h -o -e '\b(?:0x[[:xdigit:]]+|[0-9]{1,6})\b' \
+        -e '^[ \t]*(?:#define|#include|static|return)\s+\S+' src/*.h src/*.c > /dev/null
+    done
+  )
+  llvm-profdata merge --no-function='^main$' -o "$profile" "$raw"/*.profraw
+  make clean
+
+  # Keep native objects in the static archives for non-LTO consumers.
+  CFLAGS="$CFLAGS -ffat-lto-objects -flto=full -fprofile-use=$profile" \
+    LDFLAGS="$LDFLAGS -flto=full -fprofile-use=$profile" \
+    ./configure "${configure_options[@]}"
+  make
+}
+
+check() {
+  make -j1 check -C $pkgname
+}
+
+package() {
+  make DESTDIR="$pkgdir" install -C $pkgname
+
+  # makepkg strips GCC LTO sections but leaves LLVM bitcode in fat archives.
+  local archive
+  for archive in "$pkgdir"/usr/lib/libpcre2-*.a; do
+    llvm-objcopy --remove-section=.llvm.lto "$archive"
+  done
+
+  install -Dm644 ./*.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
+
+# vim:set sw=2 sts=-1 et:
