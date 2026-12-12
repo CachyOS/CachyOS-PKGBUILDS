@@ -12,7 +12,7 @@ pkgname=(
   zlib-ng-compat
 )
 pkgver=2.3.3
-pkgrel=2
+pkgrel=3
 pkgdesc='zlib replacement with optimizations for next generation systems'
 url='https://github.com/zlib-ng/zlib-ng'
 arch=('x86_64')
@@ -24,18 +24,20 @@ makedepends=(
   git
   cmake
   ninja
+  clang
+  compiler-rt
+  llvm
+  lld
 )
+options=('!lto')
 source=(git+https://github.com/zlib-ng/zlib-ng#tag=${pkgver})
 sha256sums=('aa625dc5ecdeb0ea6c12d76518dd10a55e865499c5a0fced68f52cb751542041')
 b2sums=('9380c04753e0eab0b3fb5a72b115a65f5841fccb03f7e711e4bf5ed78888b3bb19085ade58b47c229868774333d20cd29301ae4f0e7db8c2d40414dfe6e71af2')
 
-
-build() {
-  cd "zlib-ng"
-
-  export CFLAGS+=" -fno-semantic-interposition"
-  export CXXFLAGS+=" -fno-semantic-interposition"
-
+_build_variant() {
+  local build=$1 compat=$2
+  local train=$build-pgo level bits
+  local profile="$srcdir/$build.profdata"
   local _options=(
     -G Ninja
     -DCMAKE_BUILD_TYPE=None
@@ -44,18 +46,45 @@ build() {
     -Wno-dev
     -DWITH_GTEST=OFF
     -DBUILD_SHARED_LIBS=ON
+    -DZLIB_COMPAT="$compat"
   )
 
-  echo "Building zlib-ng"
-  cmake -B build \
-    "${_options[@]}"
-  cmake --build build
+  CFLAGS="$CFLAGS -fprofile-generate" LDFLAGS="$LDFLAGS -fprofile-generate" \
+    cmake --fresh -B "$train" "${_options[@]}"
+  cmake --build "$train" --target minigzip minideflate
 
-  echo "Building zlib-ng-compat"
-  cmake -B build-compat \
-    "${_options[@]}" \
-    -DZLIB_COMPAT=ON
-  cmake --build build-compat
+  local raw
+  raw=$(mktemp -d "$srcdir/$build-prof.XXXXXXXX")
+  (
+    export LLVM_PROFILE_FILE="$raw/%m.profraw"
+    for level in {1..9}; do
+      "$train/minigzip" -c "-$level" < "$srcdir/train" > "$train/data.gz"
+      "$train/minigzip" -d -c < "$train/data.gz" > /dev/null
+    done
+    # Exercise filtered data, small buffers and both wrapped and raw DEFLATE.
+    for bits in 15 -15; do
+      "$train/minideflate" -c -6 -f -w "$bits" -r 8192 -t 8192 < "$srcdir/train" > "$train/data.def"
+      "$train/minideflate" -c -d -w "$bits" -r 8192 -t 4096 < "$train/data.def" > "$train/decoded"
+      cmp "$srcdir/train" "$train/decoded"
+    done
+  )
+  llvm-profdata merge --no-function='^main$' -o "$profile" "$raw"/*.profraw
+
+  CFLAGS="$CFLAGS -flto=full -fprofile-use=$profile" LDFLAGS="$LDFLAGS -flto=full -fprofile-use=$profile" \
+    cmake --fresh -B "$build" "${_options[@]}"
+  cmake --build "$build"
+}
+
+build() {
+  cd zlib-ng
+  export CC=clang CXX=clang++
+  export CFLAGS+=" -fno-semantic-interposition -fmacro-prefix-map=$srcdir=."
+  export LDFLAGS+=" -fuse-ld=lld"
+
+  cat *.c *.h test/data/* > "$srcdir/train"
+  # The two APIs export different symbols and need separate profiles.
+  _build_variant build OFF
+  _build_variant build-compat ON
 }
 
 check() {
