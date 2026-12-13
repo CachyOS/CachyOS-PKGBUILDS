@@ -10,5 +10,9 @@ StandardOutput=null
 StandardError=journal
 # nm-online -s (NetworkManager-wait-online) returns at once after a resume, so wait for a connection here
 ExecStartPre=-/usr/bin/nm-online -q -t 60
+# Keep the current lists when every speed test fails, e.g. on a bad connection.
+# The default is to save the mirrors untested. Not set in the script, since the
+# installers stop if it fails
+Environment=RATE_MIRRORS_DISABLE_UNTESTED_FALLBACK=true
 ExecStart=/usr/bin/cachyos-rate-mirrors
 IPAccounting=yes
