@@ -5,7 +5,7 @@
 pkgbase=coolercontrol
 pkgname=(coolercontrol coolercontrold)
 _app_id="org.$pkgbase.CoolerControl"
-pkgver=5.1.2
+pkgver=5.2.0
 pkgrel=1
 arch=("x86_64")
 url="https://gitlab.com/coolercontrol/coolercontrol"
@@ -35,8 +35,8 @@ source=(
     "https://gitlab.com/coolercontrol/coolercontrol/-/releases/$pkgver/downloads/packages/coolercontrol-$pkgver.tar.gz"
     "https://gitlab.com/coolercontrol/coolercontrol/-/releases/$pkgver/downloads/packages/coolercontrold-vendor-$pkgver.tar.gz"
 )
-sha256sums=('f6e9bd2e68f20a16dc485a5438cb264a75975533fc6b274275de434c17f9f0ce'
-            'db01d40d15a1e694aa4342b75983d833ba91522443c996fcba7363f3a4347b43')
+sha256sums=('27a0d7653bc22acde8d97a5d09b448c882840b1409bf4737598c8850bbcd45b9'
+            '4dc72d5c24216bd06afc295a90c059ab9cf93c543032d8e5708835e0e203739f')
 
 build() {
     # desktop application
@@ -79,6 +79,7 @@ package_coolercontrol() {
   install -Dm644 "packaging/metadata/$_app_id.png" -t "$pkgdir/usr/share/pixmaps/"
   install -Dm644 "packaging/metadata/$_app_id-alert.png" -t "$pkgdir/usr/share/pixmaps/"
   install -Dm644 "packaging/metadata/$_app_id.metainfo.xml" -t "$pkgdir/usr/share/metainfo/"
+  install -Dm644 "packaging/man/coolercontrol.1" -t "$pkgdir/usr/share/man/man1/"
 
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/coolercontrol"
   install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/coolercontrol"
@@ -99,6 +100,7 @@ package_coolercontrold() {
 
   cd "${srcdir}/$pkgbase-$pkgver"
   install -Dm644 "packaging/systemd/coolercontrold.service" -t "$pkgdir/usr/lib/systemd/system/"
+  install -Dm644 "packaging/man/coolercontrold.8" -t "$pkgdir/usr/share/man/man8/"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/coolercontrold"
   install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/coolercontrold"
 }
