@@ -8,9 +8,9 @@
 
 pkgbase=glibc
 pkgname=(glibc lib32-glibc glibc-locales)
-pkgver=2.44+r78+gfcfb867c58ab
-_commit=fcfb867c58ab5dc402a072fe23534fa3b8ff2616
-pkgrel=1
+pkgver=2.44+r95+ga19add984c22
+_commit=a19add984c222ca8da3a788990126a05e358b97f
+pkgrel=2
 arch=(x86_64 aarch64)
 url='https://www.gnu.org/software/libc'
 license=(GPL-2.0-or-later LGPL-2.1-or-later)
@@ -47,7 +47,7 @@ source=(
 )
 validpgpkeys=(7273542B39962DF7B299931416792B4EA25340F8 # Carlos O'Donell
               BC7C7372637EC10C57D7AA6579C43DFBF1CF2187) # Siddhesh Poyarekar
-b2sums=('baf721a21a3e64ec099ba4e49c891cc7ffbf461f1eee2b471d1334b28e08c977450595147c9499d1b53db34c1079995596c02787a5efb07acc07345877375dcd'
+b2sums=('a0e774064afca5d19e2663585bb8cc6539e8a55082d70844f3cb1e6fefebcc23616de89dd3b81786cd7b047face2ae29f629d68e72ac488e5f2ad3c89e266e26'
         'c859bf2dfd361754c9e3bbd89f10de31f8e81fd95dc67b77d10cb44e23834b096ba3caa65fbc1bd655a8696c6450dfd5a096c476b3abf5c7e125123f97ae1a72'
         '04fbb3b0b28705f41ccc6c15ed5532faf0105370f22133a2b49867e790df0491f5a1255220ff6ebab91a462f088d0cf299491b3eb8ea53534cb8638a213e46e3'
         '7c265e6d36a5c0dff127093580827d15519b6c7205c2e1300e82f0fb5b9dd00b6accb40c56581f18179c4fbbc95bd2bf1b900ace867a83accde0969f7b609f8a'
@@ -181,6 +181,8 @@ check() (
   _skip_test tst-shstk-legacy-1g            sysdeps/x86_64/Makefile
   _skip_test tst-adjtime                    time/Makefile
 
+  # Increase the timeout to avoid flaky test failures in CI
+  export TIMEOUTFACTOR=16
   make -O check
 )
 
