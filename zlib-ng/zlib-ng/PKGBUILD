@@ -12,7 +12,7 @@ pkgname=(
   zlib-ng-compat
 )
 pkgver=2.3.3
-pkgrel=3
+pkgrel=4
 pkgdesc='zlib replacement with optimizations for next generation systems'
 url='https://github.com/zlib-ng/zlib-ng'
 arch=('x86_64')
@@ -34,9 +34,29 @@ source=(git+https://github.com/zlib-ng/zlib-ng#tag=${pkgver})
 sha256sums=('aa625dc5ecdeb0ea6c12d76518dd10a55e865499c5a0fced68f52cb751542041')
 b2sums=('9380c04753e0eab0b3fb5a72b115a65f5841fccb03f7e711e4bf5ed78888b3bb19085ade58b47c229868774333d20cd29301ae4f0e7db8c2d40414dfe6e71af2')
 
+_train() {
+  local train=$1 raw=$2 level bits
+  shift 2
+
+  CFLAGS="$CFLAGS -fprofile-generate" LDFLAGS="$LDFLAGS -fprofile-generate" \
+    cmake --fresh -B "$train" "$@"
+  cmake --build "$train" --target minigzip minideflate
+
+  local -x LLVM_PROFILE_FILE="$raw/$train-%m.profraw"
+  for level in {1..9}; do
+    "$train/minigzip" -c "-$level" < "$srcdir/train" > "$train/data.gz"
+    "$train/minigzip" -d -c < "$train/data.gz" > /dev/null
+  done
+  # Exercise filtered data, small buffers and both wrapped and raw DEFLATE.
+  for bits in 15 -15; do
+    "$train/minideflate" -c -6 -f -w "$bits" -r 8192 -t 8192 < "$srcdir/train" > "$train/data.def"
+    "$train/minideflate" -c -d -w "$bits" -r 8192 -t 4096 < "$train/data.def" > "$train/decoded"
+    cmp "$srcdir/train" "$train/decoded"
+  done
+}
+
 _build_variant() {
-  local build=$1 compat=$2
-  local train=$build-pgo level bits
+  local build=$1 compat=$2 raw
   local profile="$srcdir/$build.profdata"
   local _options=(
     -G Ninja
@@ -49,26 +69,19 @@ _build_variant() {
     -DZLIB_COMPAT="$compat"
   )
 
-  CFLAGS="$CFLAGS -fprofile-generate" LDFLAGS="$LDFLAGS -fprofile-generate" \
-    cmake --fresh -B "$train" "${_options[@]}"
-  cmake --build "$train" --target minigzip minideflate
-
-  local raw
   raw=$(mktemp -d "$srcdir/$build-prof.XXXXXXXX")
-  (
-    export LLVM_PROFILE_FILE="$raw/%m.profraw"
-    for level in {1..9}; do
-      "$train/minigzip" -c "-$level" < "$srcdir/train" > "$train/data.gz"
-      "$train/minigzip" -d -c < "$train/data.gz" > /dev/null
-    done
-    # Exercise filtered data, small buffers and both wrapped and raw DEFLATE.
-    for bits in 15 -15; do
-      "$train/minideflate" -c -6 -f -w "$bits" -r 8192 -t 8192 < "$srcdir/train" > "$train/data.def"
-      "$train/minideflate" -c -d -w "$bits" -r 8192 -t 4096 < "$train/data.def" > "$train/decoded"
-      cmp "$srcdir/train" "$train/decoded"
-    done
-  )
-  llvm-profdata merge --no-function='^main$' -o "$profile" "$raw"/*.profraw
+  _train "$build-pgo" "$raw" "${_options[@]}"
+  local inputs=("$raw/$build-pgo-"*.profraw)
+
+  # AVX-512 builders skip the AVX2 and PCLMULQDQ paths used on v3 CPUs.
+  # Merge just those functions to avoid counting the common code twice.
+  if [[ " $CFLAGS " == *" -march=x86-64-v3 "* ]] && grep -qw avx512f /proc/cpuinfo; then
+    _train "$build-avx2" "$raw" "${_options[@]}" -DWITH_AVX512=OFF
+    llvm-profdata merge --function='_avx2|_pclmulqdq' \
+      -o "$raw/avx2.profdata" "$raw/$build-avx2-"*.profraw
+    inputs+=("$raw/avx2.profdata")
+  fi
+  llvm-profdata merge --no-function='^main$' -o "$profile" "${inputs[@]}"
 
   CFLAGS="$CFLAGS -flto=full -fprofile-use=$profile" LDFLAGS="$LDFLAGS -flto=full -fprofile-use=$profile" \
     cmake --fresh -B "$build" "${_options[@]}"
