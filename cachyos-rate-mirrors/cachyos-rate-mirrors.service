@@ -8,5 +8,7 @@ After=network-online.target nss-lookup.target
 Type=oneshot
 StandardOutput=null
 StandardError=journal
+# nm-online -s (NetworkManager-wait-online) returns at once after a resume, so wait for a connection here
+ExecStartPre=-/usr/bin/nm-online -q -t 60
 ExecStart=/usr/bin/cachyos-rate-mirrors
 IPAccounting=yes
