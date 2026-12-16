@@ -1,0 +1,104 @@
+From 161a80b6649f5b1e8ca7c628a4352507ebfbc630 Mon Sep 17 00:00:00 2001
+From: Sendao Yan <yansendao@126.com>
+Date: Tue, 15 Dec 2026 09:21:34 +0800
+Subject: [PATCH] i386: treat profile feedback as explicit -funroll-loops
+
+ix86_loop_unroll_adjust () restricts unrolling to small loops, so with
+-fprofile-use loops that have profile feedback are still limited, and the
+base64 encode loop in CPython's binascii module runs about 30% slower than
+with GCC 11.  Lift the restriction only when the loop has real profile
+feedback: keep it when -munroll-only-small-loops was given explicitly or
+the loop header count is not reliable, so an explicit -fno-unroll-loops
+still wins.
+
+gcc/ChangeLog:
+
+	PR target/128847
+	* config/i386/i386.cc (ix86_loop_unroll_adjust): Treat profile
+	feedback as an explicit unroll request.
+	* doc/invoke.texi (x86 Options): Document that -fprofile-use also
+	turns off -munroll-only-small-loops.
+
+gcc/testsuite/ChangeLog:
+
+	PR target/128847
+	* gcc.dg/tree-prof/pr128847.c: New test.
+
+Signed-off-by: Sendao Yan <yansendao@126.com>
+---
+ gcc/config/i386/i386.cc                   |  7 ++++--
+ gcc/doc/invoke.texi                       |  5 +++--
+ gcc/testsuite/gcc.dg/tree-prof/pr128847.c | 27 +++++++++++++++++++++++
+ 3 files changed, 35 insertions(+), 4 deletions(-)
+ create mode 100644 gcc/testsuite/gcc.dg/tree-prof/pr128847.c
+
+diff --git a/gcc/config/i386/i386.cc b/gcc/config/i386/i386.cc
+index 305dcf7b6c0..e9c7875c99e 100644
+--- a/gcc/config/i386/i386.cc
++++ b/gcc/config/i386/i386.cc
+@@ -28725,8 +28725,11 @@ ix86_loop_unroll_adjust (unsigned nunroll, class loop *loop)
+   unsigned mem_count = 0;
+ 
+   /* Unroll small size loop when unroll factor is not explicitly
+-     specified.  */
+-  if (ix86_unroll_only_small_loops && !loop->unroll)
++     specified.  Lift the restriction when the loop has real profile
++     feedback, unless -munroll-only-small-loops was given explicitly.  */
++  if (ix86_unroll_only_small_loops && !loop->unroll
++      && (OPTION_SET_P (ix86_unroll_only_small_loops)
++	  || !loop->header->count.reliable_p ()))
+     {
+       if (loop->ninsns <= ix86_cost->small_unroll_ninsns)
+ 	return MIN (nunroll, ix86_cost->small_unroll_factor);
+diff --git a/gcc/doc/invoke.texi b/gcc/doc/invoke.texi
+index 4ac0edbefb5..53a33450eb8 100644
+--- a/gcc/doc/invoke.texi
++++ b/gcc/doc/invoke.texi
+@@ -37896,8 +37896,9 @@ Controls conservative small loop unrolling.  It is enabled by default with
+ @option{-O2}, and unrolls loops with less than 4 instructions by 1 time.
+ This gives better utilization of the instruction decoding pipeline on modern
+ processors.  You can disable this with @option{-mno-unroll-only-small-loops},
+-and it is also disabled if the more general options @option{-funroll-loops}
+-or @option{-funroll-all-loops} are either enabled or explicitly disabled.
++and it is also not applied if the more general options @option{-funroll-loops}
++or @option{-funroll-all-loops} are either enabled or explicitly disabled,
++or, per loop, when @option{-fprofile-use} provides profile feedback.
+ 
+ @opindex mdispatch-scheduler
+ @item -mdispatch-scheduler
+diff --git a/gcc/testsuite/gcc.dg/tree-prof/pr128847.c b/gcc/testsuite/gcc.dg/tree-prof/pr128847.c
+new file mode 100644
+index 00000000000..50ffce18f22
+--- /dev/null
++++ b/gcc/testsuite/gcc.dg/tree-prof/pr128847.c
+@@ -0,0 +1,27 @@
++/* PR target/128847 */
++/* { dg-options "-O2 -fdump-rtl-loop2_unroll" } */
++/* { dg-skip-if "" { ! { i?86-*-* x86_64-*-* } } } */
++
++/* -fprofile-use enables -funroll-loops.  The x86 small-loop unrolling
++   restriction must not apply to that, just like it does not apply to an
++   explicit -funroll-loops.  */
++
++int a[512];
++
++int
++main (void)
++{
++  int i;
++
++  a[0] = 1;
++  for (i = 1; i < 128; i++)
++    {
++      a[i] = i * 3 + 1;
++      a[i] ^= i;
++      a[i] += a[i - 1];
++      a[i] <<= 1;
++    }
++  return 0;
++}
++
++/* { dg-final-use-not-autofdo { scan-rtl-dump "Unrolled loop" "loop2_unroll" } } */
+-- 
+2.56.1
+
