@@ -6,7 +6,7 @@
 pkgbase=llvm
 pkgname=('llvm' 'llvm-libs' 'llvm-lit' 'clang' 'clang-libs' 'compiler-rt' 'lld' 'lldb' 'polly' 'llvm-bolt' 'openmp' 'offload' 'libc++' 'libc++abi' 'libclc' 'wasi-compiler-rt' 'wasi-libc++' 'wasi-libc++abi')
 pkgver=23.1.7
-pkgrel=2
+pkgrel=3
 arch=('x86_64')
 url="https://llvm.org/"
 license=('Apache-2.0 WITH LLVM-exception')
@@ -347,30 +347,33 @@ _pgo_build_profile() {
   # LLD_IN_TEST makes it return from main() instead
   export LLD_IN_TEST=1
 
+  # Online profile merging needs stable indirect-call target addresses.
+  # Disable ASLR for training, including CMake and kbuild compiler probes.
+  rm -rf "$_profdir" build-train build-train-pch build-train-kernel
+
   # Training (C++): compile and link part of LLVM/clang with the instrumented
   # tools. No PCH, so headers get lexed/parsed like in a regular build.
-  rm -rf "$_profdir" build-train build-train-pch build-train-kernel
-  cmake -S llvm -B build-train "${_common_args[@]}" \
+  setarch -R cmake -S llvm -B build-train "${_common_args[@]}" \
     -DLLVM_ENABLE_PROJECTS=clang \
     -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
     -DCMAKE_C_COMPILER="$_stage1/bin/clang" \
     -DCMAKE_CXX_COMPILER="$_stage1/bin/clang++" \
     -DCMAKE_EXE_LINKER_FLAGS="$LDFLAGS --ld-path=$_stage1/bin/ld.lld" \
     -DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS --ld-path=$_stage1/bin/ld.lld"
-  ninja -C build-train "${_pgo_train_targets[@]}"
+  setarch -R ninja -C build-train "${_pgo_train_targets[@]}"
 
   # Training (PCH): small build that loads a precompiled header, so clang's
   # AST deserialization (PCH, C++ modules, clangd preambles) isn't left cold
-  cmake -S llvm -B build-train-pch "${_common_args[@]}" \
+  setarch -R cmake -S llvm -B build-train-pch "${_common_args[@]}" \
     -DCMAKE_DISABLE_PRECOMPILE_HEADERS=OFF \
     -DCMAKE_C_COMPILER="$_stage1/bin/clang" \
     -DCMAKE_CXX_COMPILER="$_stage1/bin/clang++"
-  ninja -C build-train-pch LLVMSupport
+  setarch -R ninja -C build-train-pch LLVMSupport
 
   # Training (C/asm): kernel defconfig, vmlinux linked by the instrumented
   # lld. kbuild has its own flags, so keep makepkg's out of it.
   local _kmake=(
-    make -C "$srcdir/linux-$_kernver" O="$PWD/build-train-kernel"
+    setarch -R make -C "$srcdir/linux-$_kernver" O="$PWD/build-train-kernel"
     CC="$_stage1/bin/clang" HOSTCC="$_stage1/bin/clang" LD="$_stage1/bin/ld.lld"
   )
   (
@@ -381,6 +384,23 @@ _pgo_build_profile() {
   unset LLD_IN_TEST
 
   "$_stage0/bin/llvm-profdata" merge --output="$srcdir/llvm.profdata" "$_profdir"/*.profraw
+
+  # llvm-profdata prints [site, target, count] with a blank target if unresolved.
+  (
+    set -o pipefail
+    "$_stage0/bin/llvm-profdata" show --all-functions --ic-targets "$srcdir/llvm.profdata" |
+      awk -F, '
+        /^[[:space:]]*\[ *[0-9]+, / {
+          total += $NF
+          if ($2 ~ /[^[:space:]]/) resolved += $NF
+        }
+        END {
+          pct = total ? 100 * resolved / total : 0
+          printf "Indirect-call targets resolved: %.2f%% (minimum 90%%)\n", pct
+          exit (pct < 90)
+        }'
+  ) || return 1
+
   rm -rf "$_stage1" build-train build-train-pch build-train-kernel "$_profdir"
 }
 
