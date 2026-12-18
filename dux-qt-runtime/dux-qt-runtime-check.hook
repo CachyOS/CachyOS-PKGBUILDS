@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Upgrade
+Operation = Install
+Type = Package
+Target = qt6-base
+Target = qt6-declarative
+Target = qt6-wayland
+
+[Action]
+Description = Querying dux-qt-runtime compatibility after Qt6 update...
+When = PostTransaction
+Exec = /usr/bin/sh -c 'for b in dms dfiles dedit dcal dms-greeter; do command -v $b >/dev/null && exec $b qs --private-check-compat; done; exit 0'
