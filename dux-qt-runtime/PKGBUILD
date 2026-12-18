@@ -1,8 +1,8 @@
-# Maintainer: Avenge Media <avengemediallc at gmail dot com>
+# Maintainer: Marlon Kranz <dev@marlonkranz.com>
 
 pkgname=dux-qt-runtime
 pkgver=0.4.86
-pkgrel=1
+pkgrel=2
 pkgdesc='Shared Qt Quick runtime for Dux applications'
 arch=(x86_64 aarch64)
 url="https://github.com/duxlabs-dev/$pkgname"
@@ -33,9 +33,16 @@ makedepends=(cli11
              vulkan-headers
              wayland-protocols)
 provides=(libdux-qt-runtime.so "dux-qt-base=$pkgver")
+conflicts=(dux-qt-base
+           dux-qt-base-bin
+           dux-qt-base-git
+           dux-qt-runtime-bin
+           dux-qt-runtime-git)
 replaces=(dux-qt-base)
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('c8c8c474117721063303217502c47bf6b23a9aab9211016ad312d45733f79048')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+        "$pkgname-check.hook")
+sha256sums=('c8c8c474117721063303217502c47bf6b23a9aab9211016ad312d45733f79048'
+            '5f57ee86724d2629de20fb146b60a15d5dc15f9192d15f41bc18fb9dd2735213')
 
 build() {
 	cmake -GNinja -S "$pkgname-$pkgver" -B build \
@@ -49,5 +56,6 @@ build() {
 
 package() {
 	DESTDIR="$pkgdir" cmake --install build
+	install -Dm0644 -t "$pkgdir/usr/share/libalpm/hooks/" "$pkgname-check.hook"
 	install -Dm0644 -t "$pkgdir/usr/share/licenses/$pkgname" "$pkgname-$pkgver"/{LICENSE,LICENSE-GPL}
 }
