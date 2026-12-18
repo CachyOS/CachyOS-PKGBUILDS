@@ -3,13 +3,15 @@
 pkgname=dux-shell
 _qml_common=dux-qml-common
 pkgver=2.2.0
-pkgrel=2
-pkgdesc='A Quickshell-based desktop shell with Material 3 design principles'
+pkgrel=3
+pkgdesc='Desktop shell built on the Dux Qt runtime with Material 3 design principles'
 arch=(x86_64 aarch64)
 url="https://github.com/duxlabs-dev/$pkgname"
 license=(MIT)
 depends=(accountsservice
-         quickshell)
+         dux-qt-runtime
+         glibc
+         hicolor-icon-theme)
 optdepends=('cava: Audio visualizer'
             'cups-pk-helper: Printer Management'
             'i2c-tools: External monitor brightness control'
@@ -38,17 +40,13 @@ _binname=dms
 
 prepare() {
 	cd "$pkgname"
-	git submodule init
-	git config submodule.$_qml_common.url ../$_qml_common
-	git -c protocol.file.allow=always submodule update
+	git config submodule.dank-qml-common.url "$srcdir/$_qml_common"
+	git -c protocol.file.allow=always submodule update --init -- "$_qml_common"
 	sed -i \
 		-e '/@update-desktop-database/d' \
 		-e '/@gtk-update-icon-cache/d' \
-		-e '/^install:/s/install-shell //' \
 		Makefile
-	pushd core
-	make sync-shell
-
+	make -C core QTRUNTIME=0 sync-shell
 }
 
 build() {
@@ -57,8 +55,7 @@ build() {
 	export CGO_CFLAGS="$CFLAGS"
 	export CGO_CXXFLAGS="$CXXFLAGS"
 	go build -v \
-		-tags distro_binary \
-		-tags withshell \
+		-tags "distro_binary,withshell" \
 		-trimpath \
 		-buildmode=pie \
 		-mod=readonly \
@@ -67,8 +64,13 @@ build() {
 		-o bin/$_binname ./cmd/$_binname
 }
 
+check() {
+	"$pkgname/core/bin/$_binname" qs --version
+}
+
 package() {
 	cd "$pkgname"
 	make DESTDIR="$pkgdir" PREFIX="/usr" SYSTEMD_USER_DIR="$pkgdir/usr/lib/systemd/user" install
 	install -Dm0644 -t "$pkgdir/usr/share/doc/$pkgname/" README.md
+	install -Dm0644 -t "$pkgdir/usr/share/licenses/$pkgname/" LICENSE
 }
