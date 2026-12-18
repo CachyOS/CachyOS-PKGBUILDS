@@ -1,0 +1,51 @@
+# Maintainer: Marlon Kranz <dev@marlonkranz.com>
+
+pkgname=dux-search
+_binname=dsearch
+pkgver=2.2.0
+pkgrel=1
+pkgdesc='Fast indexed filesystem search service for the Dux Shell launcher'
+arch=(x86_64 aarch64)
+url="https://github.com/duxlabs-dev/$pkgname"
+license=(MIT)
+depends=(glibc)
+makedepends=(go)
+provides=("$_binname=$pkgver")
+conflicts=(dux-search-git
+           dux-search-bin)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('334040251e0f8282df57f1fd1729c9cb319feba0ba0367a504d6cc199ddadb5f')
+
+build() {
+	cd "$pkgname-$pkgver"
+	export CGO_CPPFLAGS="$CPPFLAGS"
+	export CGO_CFLAGS="$CFLAGS"
+	export CGO_CXXFLAGS="$CXXFLAGS"
+	go build -v \
+		-trimpath \
+		-buildmode=pie \
+		-mod=readonly \
+		-modcacherw \
+		-ldflags="-s -w -linkmode=external -extldflags \"${LDFLAGS}\" -X main.Version=$pkgver" \
+		-o $_binname ./cmd/$_binname
+
+	for shell in bash zsh fish; do
+		./$_binname completion $shell > completion.$shell
+	done
+}
+
+check() {
+	"$pkgname-$pkgver/$_binname" version
+}
+
+package() {
+	cd "$pkgname-$pkgver"
+	install -Dm0755 -t "$pkgdir/usr/bin/" $_binname
+	sed 's|/usr/local/bin/|/usr/bin/|' assets/$_binname.service |
+		install -Dm0644 /dev/stdin "$pkgdir/usr/lib/systemd/user/$_binname.service"
+	install -Dm0644 completion.bash "$pkgdir/usr/share/bash-completion/completions/$_binname"
+	install -Dm0644 completion.zsh "$pkgdir/usr/share/zsh/site-functions/_$_binname"
+	install -Dm0644 completion.fish "$pkgdir/usr/share/fish/vendor_completions.d/$_binname.fish"
+	install -Dm0644 -t "$pkgdir/usr/share/doc/$pkgname/" README.md config.example.toml
+	install -Dm0644 -t "$pkgdir/usr/share/licenses/$pkgname/" LICENSE
+}
