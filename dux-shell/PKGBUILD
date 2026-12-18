@@ -2,8 +2,8 @@
 
 pkgname=dux-shell
 _qml_common=dux-qml-common
-pkgver=2.1.2
-pkgrel=1
+pkgver=2.2.0
+pkgrel=2
 pkgdesc='A Quickshell-based desktop shell with Material 3 design principles'
 arch=(x86_64 aarch64)
 url="https://github.com/duxlabs-dev/$pkgname"
@@ -31,7 +31,7 @@ replaces=(dms-shell
           dms-shell-niri)
 source=("git+$url.git#tag=v$pkgver"
         "git+${url/$pkgname/$_qml_common}")
-sha256sums=('58125e12b4db88a1989077502c552ba238a94ffbc88e58faaa0fa31e985d7acf'
+sha256sums=('7e85e8654a1ec44123991378a828a59e409903c1093c2a67223f077f192d15c5'
             'SKIP')
 
 _binname=dms
@@ -57,7 +57,8 @@ build() {
 	export CGO_CFLAGS="$CFLAGS"
 	export CGO_CXXFLAGS="$CXXFLAGS"
 	go build -v \
-		-tags "distro_binary,withshell" \
+		-tags distro_binary \
+		-tags withshell \
 		-trimpath \
 		-buildmode=pie \
 		-mod=readonly \
