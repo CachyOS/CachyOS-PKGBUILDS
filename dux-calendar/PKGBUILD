@@ -1,0 +1,64 @@
+# Maintainer: Marlon Kranz <dev@marlonkranz.com>
+
+pkgname=dux-calendar
+_qml_common=dux-qml-common
+_binname=dcal
+pkgver=2.2.0
+pkgrel=1
+pkgdesc='Calendar with local, Google, Microsoft, CalDAV and iCloud support, built on the Dux Qt runtime'
+arch=(x86_64 aarch64)
+url="https://github.com/duxlabs-dev/$pkgname"
+license=(MIT)
+depends=(dux-qt-runtime
+         glibc
+         hicolor-icon-theme)
+makedepends=(git
+             go)
+provides=("$_binname=$pkgver")
+conflicts=(dux-calendar-git
+           dux-calendar-bin)
+source=("git+$url.git#tag=v$pkgver"
+        "git+${url/$pkgname/$_qml_common}")
+sha256sums=('9c24bac324be609bdbd85f7597936e1ded33a16fb41181ec0006942fe42fb8d0'
+            'SKIP')
+
+prepare() {
+	cd "$pkgname"
+	git config submodule.dank-qml-common.url "$srcdir/$_qml_common"
+	git -c protocol.file.allow=always submodule update --init -- "$_qml_common"
+	make -C core QTRUNTIME=0 sync-shell
+}
+
+build() {
+	cd "$pkgname/core"
+	export CGO_CPPFLAGS="$CPPFLAGS"
+	export CGO_CFLAGS="$CFLAGS"
+	export CGO_CXXFLAGS="$CXXFLAGS"
+	go build -v \
+		-tags withshell \
+		-trimpath \
+		-buildmode=pie \
+		-mod=readonly \
+		-modcacherw \
+		-ldflags="-s -w -linkmode=external -extldflags \"${LDFLAGS}\" -X main.Version=$pkgver" \
+		-o bin/$_binname ./cmd/$_binname
+
+	mkdir -p bin/completions
+	for shell in bash zsh fish; do
+		bin/$_binname completion $shell > bin/completions/$shell
+	done
+}
+
+check() {
+	"$pkgname/core/bin/$_binname" qs --version
+}
+
+package() {
+	cd "$pkgname"
+	make DESTDIR="$pkgdir" PREFIX=/usr SYSTEMD_USER_DIR="$pkgdir/usr/lib/systemd/user" install install-systemd
+	install -Dm0644 core/bin/completions/bash "$pkgdir/usr/share/bash-completion/completions/$_binname"
+	install -Dm0644 core/bin/completions/zsh "$pkgdir/usr/share/zsh/site-functions/_$_binname"
+	install -Dm0644 core/bin/completions/fish "$pkgdir/usr/share/fish/vendor_completions.d/$_binname.fish"
+	install -Dm0644 -t "$pkgdir/usr/share/doc/$pkgname/" README.md
+	install -Dm0644 -t "$pkgdir/usr/share/licenses/$pkgname/" LICENSE
+}
