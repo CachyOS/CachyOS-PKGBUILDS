@@ -1,0 +1,152 @@
+From 96614c6df0cc1a4435ef742e34b1da8b70810e9e Mon Sep 17 00:00:00 2001
+From: Yonghong Song <yonghong.song@linux.dev>
+Date: Thu, 12 Nov 2026 08:11:29 -0800
+Subject: [PATCH] btf_encoder: Keep the source prototype of kfuncs
+
+The location based checks can drop kfuncs from BTF even though their ABI
+did not change. With the arm64 KCSAN setup in the report, resolve_btfids
+fails with:
+
+  WARN: resolve_btfids: no BTF func for kfunc bpf_tcp_ops_set_rcvlowat in bpf_tcp_ops_set_rcvlowat_kfunc_set
+  WARN: resolve_btfids: unresolved symbol bpf_tcp_ops_set_rcvlowat
+
+The location list of 'rcvlowat' starts after the function entry, in a
+callee-saved register, so the function is marked unexpected_reg and
+skipped. scx_bpf_tid_to_task() hits the same skip through a
+different DWARF pattern.
+
+Kfuncs are defined with __bpf_kfunc ("__used __retain __noclone
+noinline"), so the compiler keeps the calling convention of the C
+prototype. Odd parameter locations of a kfunc are debug info artifacts,
+not ABI changes.
+
+For kfuncs, do not set the flags when saving the state,
+keep all source parameters, and skip the location based checks, also in
+btf_encoder__add_saved_funcs() where saved_functions_combine() can merge
+the flags back in. The inconsistent prototype and ambiguous address
+checks still apply.
+
+Kfuncs were only collected with decl_tag_kfuncs, which the kernel no
+longer passes since commit 692393104909 ("resolve_btfids: Emit bpf_kfunc
+and bpf_fastcall decl tags"). Collect them whenever BTF is encoded; the
+decl tags are still only emitted with decl_tag_kfuncs.
+
+With this change, bpf_tcp_ops_set_rcvlowat() and scx_bpf_tid_to_task()
+are encoded again, and no other function in vmlinux BTF changes.
+
+Reported-by: Breno Leitao <leitao@debian.org>
+Closes: https://lore.kernel.org/all/au27Y9m78_3EH2v1@gmail.com/
+Tested-by: Breno Leitao <leitao@debian.org>
+Signed-off-by: Yonghong Song <yonghong.song@linux.dev>
+Link: https://lore.kernel.org/dwarves/20261112161129.1903805-1-yonghong.song@linux.dev/
+Signed-off-by: Alan Maguire <almagui@kernel.org>
+---
+Backported to v1.32 without the inline-location support introduced later.
+
+diff --git a/btf_encoder.c b/btf_encoder.c
+index d6b9be6a215d..71fbce05bd0a 100644
+--- a/btf_encoder.c
++++ b/btf_encoder.c
+@@ -1338,32 +1338,39 @@
+ 			break;
+ 		}
+ 	}
+-	state->inconsistent_proto = ftype->inconsistent_proto;
+-	state->unexpected_reg = ftype->unexpected_reg;
+-	state->optimized_parms = ftype->optimized_parms;
+-	state->uncertain_parm_loc = ftype->uncertain_parm_loc;
+-	state->reordered_parm = ftype->reordered_parm;
+-	state->signature_changed = ftype->signature_changed;
+-	if (state->addr) {
+-		for (int i = 0; i < func->sym_cnt; i++) {
+-			if (state->addr != func->syms[i].addr)
+-				continue;
+-			if (str_contains_optimized_fn_suffix(func->syms[i].name)) {
+-				state->optimized_symbol = 1;
+-				break;
++	/*
++	 * Keep the source prototype for kfuncs. The compiler preserves their
++	 * ABI even when DWARF only describes a post-prologue location.
++	 */
++	if (!is_kfunc_state(state)) {
++		state->inconsistent_proto = ftype->inconsistent_proto;
++		state->unexpected_reg = ftype->unexpected_reg;
++		state->optimized_parms = ftype->optimized_parms;
++		state->uncertain_parm_loc = ftype->uncertain_parm_loc;
++		state->reordered_parm = ftype->reordered_parm;
++		state->signature_changed = ftype->signature_changed;
++		if (state->addr) {
++			for (int i = 0; i < func->sym_cnt; i++) {
++				if (state->addr != func->syms[i].addr)
++					continue;
++				if (str_contains_optimized_fn_suffix(func->syms[i].name)) {
++					state->optimized_symbol = 1;
++					break;
++				}
+ 			}
+ 		}
+ 	}
++
+ 	ftype__for_each_parameter(ftype, param) {
+ 		const char *name;
+ 		char *final_name = NULL;
+ 
+ 		/* No location info/optimized + reordered means optimized out. */
+-		if (ftype->reordered_parm && (!param->has_loc || param->optimized)) {
++		if (state->reordered_parm && (!param->has_loc || param->optimized)) {
+ 			state->nr_parms--;
+ 			continue;
+ 		}
+-		if (encoder->true_signature && ftype->signature_changed && param->optimized) {
++		if (encoder->true_signature && state->signature_changed && param->optimized) {
+ 			state->nr_parms--;
+ 			continue;
+ 		}
+@@ -1747,17 +1754,20 @@
+ 		 * signature; true_signature can rewrite those signatures.
+ 		 * Also exclude functions with unexpected register use, multiple
+ 		 * inconsistent prototypes or uncertain parameter locations.
++		 * The location based checks do not apply to kfuncs.
+ 		 */
+-		if (state->unexpected_reg)
+-			skip_reason = "unexpected register usage for parameter\n";
++		if (!is_kfunc_state(state)) {
++			if (state->unexpected_reg)
++				skip_reason = "unexpected register usage for parameter\n";
++			if (state->uncertain_parm_loc)
++				skip_reason = "uncertain parameter location\n";
++			if (state->reordered_parm)
++				skip_reason = "reordered parameters\n";
++			if (btf_encoder_func_state__skip_optimized_parms(encoder, canonical_state))
++				skip_reason = "optimized parameters\n";
++		}
+ 		if (skip_encoding_inconsistent_proto && state->inconsistent_proto)
+ 			skip_reason = "inconsistet prototype\n";
+-		if (state->uncertain_parm_loc)
+-			skip_reason = "uncertain parameter location\n";
+-		if (state->reordered_parm)
+-			skip_reason = "reordered parameters\n";
+-		if (btf_encoder_func_state__skip_optimized_parms(encoder, canonical_state))
+-			skip_reason = "optimized parameters\n";
+ 		if (state->elf->ambiguous_addr)
+ 			skip_reason = "ambiguous address\n";
+ 
+@@ -2995,10 +3005,14 @@
+ 		if (!found_percpu && encoder->verbose)
+ 			printf("%s: '%s' doesn't have '%s' section\n", __func__, cu->filename, PERCPU_SECTION);
+ 
+-		if (encoder->tag_kfuncs) {
+-			if (btf_encoder__collect_kfuncs(encoder))
+-				goto out_delete;
+-		}
++		/*
++		 * Mark kfuncs before any function state is saved, so
++		 * btf_encoder__save_func() keeps their source prototypes.
++		 * Needed even without decl_tag_kfuncs, which only controls
++		 * the decl tags.
++		 */
++		if (btf_encoder__collect_kfuncs(encoder))
++			goto out_delete;
+ 
+ 		if (encoder->verbose)
+ 			printf("File %s:\n", cu->filename);

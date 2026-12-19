@@ -7,7 +7,7 @@ pkgname=(
   ostra-cg
 )
 pkgver=1.32
-pkgrel=2
+pkgrel=3
 epoch=1
 pkgdesc="Type info tools"
 url="https://git.kernel.org/pub/scm/devel/pahole/pahole.git"
@@ -35,12 +35,16 @@ source=(
   # https://lore.kernel.org/all/20261010005227.976-1-linux@alanderk.com/
   0002-dwarf_loader-Take-the-merged-CU-language-from-a-CU-t.patch
   0003-dwarf_loader-Load-types-that-kept-CUs-use-from-exclu.patch
+  # Preserve kfunc prototypes when GCC describes arguments after the prologue.
+  # https://git.kernel.org/pub/scm/devel/pahole/pahole.git/commit/?id=96614c6df0cc1a4435ef742e34b1da8b70810e9e
+  0004-btf_encoder-Keep-the-source-prototype-of-kfuncs.patch
 )
 b2sums=('b9c66497f467bd5640738f3afc424bc3b9dd1646de50e778f17162e13965c7ef7ffe90cd31f163659b46a11d78cc59b07fbffa6cc5d476b418a3c34701bbc187'
         'SKIP'
         '91a39841e4d432877a3ef384faf3eaffdeca6587c3002e50db20325075b1f438422a5ac30c2d9f344f0921f82473ae05bbb383870bc559b2c8caaf28d3e4470f'
         'ffd6de0f5cd49bd4350e4506d6d70e00e698d54750c291ed6717f7d5c88334a3bc2b3a4a66ec5b6625d594a123685bd8b098bf3f2860d989b2e1dc8168868b7f'
-        '99094a2029df23526f79dfa947db96b9ec918bad6cd1fde1e0159514c94a16306a8a93b1da5f25f63c5a3eda7a99cf3830c25e2af6d2ffd63e6f2cb7b9b014ca')
+        '99094a2029df23526f79dfa947db96b9ec918bad6cd1fde1e0159514c94a16306a8a93b1da5f25f63c5a3eda7a99cf3830c25e2af6d2ffd63e6f2cb7b9b014ca'
+        '3290904d9beea445b5eab035d0b9429fbaece56a5b2fca809615dcdb973bd4273a669065f47cce9fcda0a355131168579c03cc760dc6cb5437c7da67788cf7ff')
 validpgpkeys=(
   2DBF5BAA46FB4DED338A335BD65016F35352AA40  # Arnaldo Carvalho de Melo <acme@kernel.org>
 )
@@ -53,6 +57,7 @@ prepare() {
 
   git apply -3 ../0002-dwarf_loader-Take-the-merged-CU-language-from-a-CU-t.patch
   git apply -3 ../0003-dwarf_loader-Load-types-that-kept-CUs-use-from-exclu.patch
+  git apply -3 ../0004-btf_encoder-Keep-the-source-prototype-of-kfuncs.patch
 
   git submodule init
   git submodule set-url lib/bpf "$srcdir/libbpf"
