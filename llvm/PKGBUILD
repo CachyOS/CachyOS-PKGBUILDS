@@ -333,10 +333,13 @@ _pgo_build_profile() {
   # Stage 1: instrumented clang/lld. Only the native backend is built, so
   # the other backends end up without profile data in the final build
   # instead of being marked cold.
+  # Link stage1 as non-PIE to keep indirect-call targets stable during
+  # online profile merging without setarch -R, which Docker blocks.
   cmake -S llvm -B "$_stage1" "${_common_args[@]}" \
     -DLLVM_ENABLE_PROJECTS='clang;lld' \
     -DLLVM_BUILD_INSTRUMENTED=IR \
     -DLLVM_PROFILE_DATA_DIR="$_profdir" \
+    -DCMAKE_EXE_LINKER_FLAGS="$LDFLAGS -no-pie" \
     -DCMAKE_C_COMPILER="$_stage0/bin/clang" \
     -DCMAKE_CXX_COMPILER="$_stage0/bin/clang++" \
     -DCMAKE_AR="$_stage0/bin/llvm-ar" \
@@ -347,33 +350,31 @@ _pgo_build_profile() {
   # LLD_IN_TEST makes it return from main() instead
   export LLD_IN_TEST=1
 
-  # Online profile merging needs stable indirect-call target addresses.
-  # Disable ASLR for training, including CMake and kbuild compiler probes.
   rm -rf "$_profdir" build-train build-train-pch build-train-kernel
 
   # Training (C++): compile and link part of LLVM/clang with the instrumented
   # tools. No PCH, so headers get lexed/parsed like in a regular build.
-  setarch -R cmake -S llvm -B build-train "${_common_args[@]}" \
+  cmake -S llvm -B build-train "${_common_args[@]}" \
     -DLLVM_ENABLE_PROJECTS=clang \
     -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
     -DCMAKE_C_COMPILER="$_stage1/bin/clang" \
     -DCMAKE_CXX_COMPILER="$_stage1/bin/clang++" \
     -DCMAKE_EXE_LINKER_FLAGS="$LDFLAGS --ld-path=$_stage1/bin/ld.lld" \
     -DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS --ld-path=$_stage1/bin/ld.lld"
-  setarch -R ninja -C build-train "${_pgo_train_targets[@]}"
+  ninja -C build-train "${_pgo_train_targets[@]}"
 
   # Training (PCH): small build that loads a precompiled header, so clang's
   # AST deserialization (PCH, C++ modules, clangd preambles) isn't left cold
-  setarch -R cmake -S llvm -B build-train-pch "${_common_args[@]}" \
+  cmake -S llvm -B build-train-pch "${_common_args[@]}" \
     -DCMAKE_DISABLE_PRECOMPILE_HEADERS=OFF \
     -DCMAKE_C_COMPILER="$_stage1/bin/clang" \
     -DCMAKE_CXX_COMPILER="$_stage1/bin/clang++"
-  setarch -R ninja -C build-train-pch LLVMSupport
+  ninja -C build-train-pch LLVMSupport
 
   # Training (C/asm): kernel defconfig, vmlinux linked by the instrumented
   # lld. kbuild has its own flags, so keep makepkg's out of it.
   local _kmake=(
-    setarch -R make -C "$srcdir/linux-$_kernver" O="$PWD/build-train-kernel"
+    make -C "$srcdir/linux-$_kernver" O="$PWD/build-train-kernel"
     CC="$_stage1/bin/clang" HOSTCC="$_stage1/bin/clang" LD="$_stage1/bin/ld.lld"
   )
   (
