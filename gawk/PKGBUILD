@@ -72,6 +72,10 @@ check() {
     check_args+=(NEED_PMA=)
   fi
 
+  # cat can write "test" to stderr before gawk emits the fflush warning.
+  local expected="$pkgname-$pkgver/test/clos1way2.ok"
+  sed '1{h;d;};2G' "$expected" > "$expected-alt"
+
   make -C "$pkgname-$pkgver" check "${check_args[@]}"
 }
 
