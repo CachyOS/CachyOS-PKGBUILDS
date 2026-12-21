@@ -4,7 +4,7 @@
 
 pkgname=svt-av1
 pkgver=4.3.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Scalable Video Technology AV1 encoder and decoder'
 arch=(x86_64)
 url=https://gitlab.com/AOMediaCodec/SVT-AV1
@@ -14,32 +14,44 @@ license=(
 )
 depends=(glibc)
 makedepends=(
+  clang
   cmake
   git
+  lld
+  llvm
   nasm
   ninja
 )
-source=(git+https://gitlab.com/AOMediaCodec/SVT-AV1.git#tag=v${pkgver})
-b2sums=('42c2367abb2134833c332cc93b6d3f6a202fb085adeaa1dedf2afa47fbf353a8fde42e1c884f5ec6fd37b12a26c97b435ac12cf59d65188f842ca380ac60f2bf')
-
-prepare() {
-   # to build with PGO we need to remove that
-#  sed '/CMAKE_BUILD_TYPE Release/d' -i SVT-AV1/CMakeLists.txt
-  cd "$srcdir"
-}
+source=(
+  "git+https://gitlab.com/AOMediaCodec/SVT-AV1.git#tag=v${pkgver}"
+  https://media.xiph.org/video/derf/y4m/stefan_sif.y4m
+)
+b2sums=(
+  '42c2367abb2134833c332cc93b6d3f6a202fb085adeaa1dedf2afa47fbf353a8fde42e1c884f5ec6fd37b12a26c97b435ac12cf59d65188f842ca380ac60f2bf'
+  '4965ea26a877134b301fa13e0865fca03141e4f15f7ebdaed7556295a660a132cc46ec5888e981d7361311c9267442447cf2100ef46340db8d5b21b31007d57f'
+)
 
 build() {
+  export CC=clang CXX=clang++
+  local _flags="-fno-semantic-interposition -flto=thin -ffile-prefix-map=$srcdir=."
+  export CFLAGS+=" $_flags"
+  export CXXFLAGS+=" $_flags"
+  export LDFLAGS+=" -fuse-ld=lld -flto=thin"
 
-  # Add fno-semantic-position, can improve at fPIC compiled packages massively the performance
-  export CFLAGS+=" -fno-semantic-interposition"
-  export CXXFLAGS+=" -fno-semantic-interposition"
-
-  cmake -S SVT-AV1 -B build -G Ninja \
+  cmake --fresh -S SVT-AV1 -B build -G Ninja \
     -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_OUTPUT_DIRECTORY="$srcdir/build" \
     -DBUILD_SHARED_LIBS=ON \
     -DNATIVE=OFF \
     -DSVT_AV1_PGO=ON
-  ninja -C build RunPGO
+  ninja -C build PGOCompileGen
+
+  # Keep AVX2 paths hot even when the builder supports AVX-512.
+  rm -f build/*.profraw
+  export LLVM_PROFILE_FILE="$srcdir/build/svt-%m.profraw"
+  build/SvtAv1EncApp -i stefan_sif.y4m -b /dev/null --progress 0 --preset 6 --crf 30 --tune 0
+  build/SvtAv1EncApp -i stefan_sif.y4m -b /dev/null --progress 0 --preset 9 --crf 35 --asm avx2
+  ninja -C build PGOCompileUse
 }
 
 package() {
