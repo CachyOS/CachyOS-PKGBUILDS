@@ -1,0 +1,33 @@
+# Maintainer: Peter Jung <ptr1337@cachyos.org>
+pkgname=cachyos-noctalia-settings
+pkgdesc='CachyOS defaults for Noctalia Shell and Noctalia Greeter'
+pkgver=1.0.0
+pkgrel=1
+arch=('any')
+url="https://github.com/CachyOS/$pkgname"
+license=(GPL-3.0-only)
+makedepends=('coreutils' 'git')
+source=("git+$url#tag=${pkgver}?signed")
+sha256sums=('19ea99b54a9a422a915b6cae3b86e5150ceb8cbe95fd9e0520c19310f2270990')
+validpgpkeys=('FA8F4EED8E0A3C02E087A18E886DC30D41BCA90F')  # Peter Jung
+backup=('var/lib/noctalia-greeter/greeter.toml')
+depends=(
+    btop
+    cachyos-settings
+    cachyos-wallpapers
+    'noctalia>=5.8.0'
+    noctalia-greeter
+    upower
+)
+# These presets ship their own Noctalia config.toml.
+conflicts=(
+    cachyos-hypr-noctalia
+    cachyos-jay-noctalia
+    cachyos-mango-noctalia
+    cachyos-niri-noctalia
+)
+
+package() {
+  cd "$srcdir/$pkgname"
+  cp -r etc usr var "$pkgdir/"
+}
