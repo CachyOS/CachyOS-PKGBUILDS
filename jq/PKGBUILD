@@ -1,0 +1,67 @@
+# Maintainer: Evgeniy Alekseev <arcanis at archlinux dot org>
+# Contributor: Alex Chamberlain <alex at alexchamberlain dot co dot uk>
+# Contributor: Kars Wang <jaklsy at gmail dot com>
+
+pkgname=jq
+pkgver=1.8.2
+pkgrel=2
+pkgdesc='Command-line JSON processor'
+arch=('x86_64')
+url='https://jqlang.github.io/jq/'
+license=('MIT')
+depends=('glibc' 'oniguruma')
+makedepends=('clang' 'git' 'lld' 'llvm')
+options=('!lto')
+source=("git+https://github.com/jqlang/jq.git#tag=jq-${pkgver}")
+sha512sums=('370dfd2fffe2515f52a7c5335555a15820cf8a4906395889bf474864197705705066cc32df689272b414448b8090db3c59c3a8eb18a6bc1c7f0f036b47463d51')
+
+prepare() {
+    cd "$pkgname"
+    autoreconf -fi
+}
+
+build() {
+    cd "$pkgname"
+    export CC=clang AR=llvm-ar RANLIB=llvm-ranlib NM=llvm-nm
+    export CFLAGS+=" -flto=thin"
+    export LDFLAGS+=" -fuse-ld=lld -flto=thin"
+
+    local profile
+    profile=$(mktemp -d "$srcdir/jq-pgo.XXXXXXXX")
+    ./configure --prefix=/usr --disable-docs
+    make clean
+    make CFLAGS="$CFLAGS -fprofile-generate" LDFLAGS="$LDFLAGS -fprofile-generate"
+
+    # The libtool wrapper loads the instrumented libjq alongside the CLI.
+    (
+        local input="$profile/input.json"
+        export LLVM_PROFILE_FILE="$profile/%m.profraw"
+        ./jq -cn '[range(12000) as $i | {
+            user: ("user" + (($i % 71) | tostring)),
+            values: [$i, $i * 3, $i % 17],
+            active: ($i % 4 != 0)
+        }]' > "$input"
+        ./jq -c 'map(select(.active) | [.user, (.values | add)]) | sort_by(.[1]) | reverse' "$input"
+        ./jq -c 'group_by(.user) | map({user: .[0].user, sums: map(.values | add) | add})' "$input"
+        ./jq -r '.[] | [.user, .active, .values[]] | @csv' "$input"
+        ./jq -c 'reduce .[] as $row ({}; .[$row.user] += ($row.values | add))' "$input"
+    ) > /dev/null
+    llvm-profdata merge -o "$profile/jq.profdata" "$profile"/*.profraw
+
+    make clean
+    # Keep makepkg's debug prefix map from exposing the build path in jq --build-configuration.
+    make src/config_opts.inc
+    sed -i "s|$srcdir|.|g" src/config_opts.inc
+    make CFLAGS="$CFLAGS -fprofile-use=$profile/jq.profdata" \
+         LDFLAGS="$LDFLAGS -fprofile-use=$profile/jq.profdata"
+}
+
+check() {
+    make -C "$pkgname" check
+}
+
+package() {
+    cd "$pkgname"
+    make DESTDIR="${pkgdir}" prefix=/usr install
+    install -Dm644 COPYING "${pkgdir}/usr/share/licenses/${pkgname}/COPYING"
+}
