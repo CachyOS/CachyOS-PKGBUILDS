@@ -1,0 +1,28 @@
+# Maintainer: Peter Jung <ptr1337@cachyos.org>
+pkgname=cachyos-umbriel-settings
+pkgdesc='CachyOS defaults for Umbriel with Noctalia and Luciole'
+pkgver=1.0.0
+pkgrel=1
+arch=('any')
+url="https://github.com/CachyOS/$pkgname"
+license=(GPL-3.0-only)
+makedepends=('coreutils' 'git')
+source=("git+$url#tag=${pkgver}?signed")
+sha256sums=('cccdca1cfe8be72da6150bc4612c7ef5e4997e5b3eb2ae761eabd7d92a0b900f')
+validpgpkeys=('FA8F4EED8E0A3C02E087A18E886DC30D41BCA90F')  # Peter Jung
+depends=(
+    'cachyos-compositor-settings>=1.0.1'
+    cachyos-noctalia-settings
+    gtk3
+    luciole
+    'umbriel>=1.1.0'
+    xdg-desktop-portal-umbriel
+    xdg-utils
+)
+optdepends=('cachyos-packageinstaller: pinned package manager in the Noctalia dock')
+provides=('cachyos-desktop-settings')
+conflicts=('cachyos-desktop-settings')
+
+package() {
+  cp -r "$srcdir/$pkgname/etc" "$pkgdir/"
+}
