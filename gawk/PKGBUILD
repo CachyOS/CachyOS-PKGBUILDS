@@ -57,7 +57,22 @@ build() {
 }
 
 check() {
-  make -C "$pkgname-$pkgver" check
+  local -a check_args=()
+
+  # Several UTF-8 tests explicitly request en_US.UTF-8.
+  if ! locale -a | grep -Eiq '^en_US\.utf-?8$'; then
+    local -x LOCPATH="$srcdir/locales"
+    mkdir -p "$LOCPATH"
+    localedef --no-archive -i en_US -f UTF-8 "$LOCPATH/en_US.utf8"
+  fi
+
+  # PMA needs the same address layout across processes.
+  if ! setarch -R true 2>/dev/null; then
+    warning "Skipping the gawk PMA test because personality(ADDR_NO_RANDOMIZE) is blocked"
+    check_args+=(NEED_PMA=)
+  fi
+
+  make -C "$pkgname-$pkgver" check "${check_args[@]}"
 }
 
 package() {
