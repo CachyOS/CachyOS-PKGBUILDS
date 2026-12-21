@@ -1,0 +1,67 @@
+# Maintainer: Tobias Powalowski <tpowa@archlinux.org>
+# Contributor: Tom Newsom <Jeepster@gmx.co.uk>
+
+pkgname=gawk
+pkgver=5.4.2
+pkgrel=2
+pkgdesc="GNU version of awk"
+arch=('x86_64')
+url="https://www.gnu.org/software/gawk/"
+license=('GPL-3.0-or-later')
+depends=('sh' 'glibc' 'gmp' 'mpfr' 'readline')
+provides=('awk')
+source=(https://ftp.gnu.org/pub/gnu/${pkgname}/${pkgname}-${pkgver}.tar.gz{,.sig})
+validpgpkeys=('D1967C63788713177D861ED7DF597815937EC0D2') # Arnold Robbins
+b2sums=('4fc61fbf65dffe94ebae338313fc5d0f7f45604859ba8b6cdaadd78c772120ca3f71813c1a63b771ca0bbe4fe84d4bd5a79d1deeeaf7a4bbef5c400aa258a8d3'
+        'SKIP')
+
+_pgo_train() {
+  local input=$1
+  local -x LC_ALL=C
+
+  ./gawk 'BEGIN {
+    for (i = 0; i < 32000; i++)
+      printf "host-%d %s /repo/src-%d/file%d %.4f\n", i%107, i%3 ? "ok" : "error", i%43, i%877, (i%119)*1.153
+  }' > "$input"
+
+  ./gawk '$2 == "ok" { sum[$1] += $4; n[$1]++ }
+    END { for (k in sum) printf "%s %.3f\n", k, sum[k]/n[k] }' "$input"
+  ./gawk '/src-[1-9]+/ {
+    n = split($3, a, "/")
+    gsub(/[0-9]+/, "x", a[n])
+    print toupper(a[n]), substr($1, 2), $4
+  }' "$input"
+  ./gawk -F: 'NF > 1 { count[$1]++; print length($2), $NF }' Makefile configure
+  ./gawk '{ match($0, /file([[:digit:]]+)/, a); ids[a[1]]++ }
+    END { n = asorti(ids, order); for (i = 1; i <= n; i++) print order[i], ids[order[i]] }' "$input"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  local profile
+  profile=$(mktemp -d "$srcdir/gawk-pgo.XXXXXXXX")
+
+  ./configure --prefix=/usr --libexecdir=/usr/lib --sysconfdir=/etc --without-libsigsegv
+
+  # Train the interpreter and its support library. Build loadable extensions separately.
+  make clean
+  make SUBDIRS="support ." CFLAGS="$CFLAGS -fprofile-generate=$profile"
+  _pgo_train "$profile/input" > /dev/null
+
+  make clean
+  # A missing interpreter profile would silently leave a normal build.
+  test -s "$profile"/*eval.gcda || return 1
+  make SUBDIRS="support ." \
+    CFLAGS="$CFLAGS -fprofile-use=$profile -fprofile-correction -fprofile-partial-training"
+  make
+}
+
+check() {
+  make -C "$pkgname-$pkgver" check
+}
+
+package() {
+  make -C "$pkgname-$pkgver" DESTDIR="$pkgdir" install
+  # gawkbug embeds makepkg's debug prefix map in its compiler flags.
+  sed -i "s|$srcdir|.|g" "$pkgdir/usr/bin/gawkbug"
+}
