@@ -67,7 +67,7 @@ replaces=('gamescope-plus')
 source=(
   git+https://github.com/ValveSoftware/gamescope.git#commit=${pkgver}
   git+https://gitlab.freedesktop.org/emersion/libdisplay-info.git
-  git+https://gitlab.freedesktop.org/emersion/libliftoff.git
+  libliftoff-gamescope::git+https://gitlab.freedesktop.org/matte-schwartz/libliftoff.git
   git+https://github.com/ValveSoftware/openvr.git
   git+https://github.com/Joshua-Ashton/reshade.git
   git+https://github.com/KhronosGroup/SPIRV-Headers.git
@@ -92,6 +92,7 @@ prepare() {
     git submodule init ${submodule}
     git config submodule.${submodule}.url ../${submodule##*/}
   done
+  git config submodule.subprojects/libliftoff.url ../libliftoff-gamescope
   git -c protocol.file.allow=always submodule update
 }
 
