@@ -79,6 +79,10 @@ for file in /usr/lib/sdboot-manage.conf.d/*.conf /etc/sdboot-manage.conf.d/*.con
     [ -f "${file}" ] && . "${file}"
 done
 
+is_mkinitcpio_installed() {
+    command -v mkinitcpio &>/dev/null
+}
+
 get_entry_root() {
     echo -n "$ESP/loader/entries/"
 }
@@ -98,6 +102,10 @@ skip_kernel() {
 check_preset() {
     local preset="/etc/mkinitcpio.d/${1}.preset"
     local -n start="$2" end="$3"
+
+    if ! is_mkinitcpio_installed; then
+        return 1
+    fi
 
     if [ ! -e "${preset}" ]; then
         echo "Preset ${preset} not found"
@@ -281,10 +289,14 @@ generate_cmdline() {
         if [[ "$devtype" == "crypt" ]]; then
             # handle cryptdevice
             cryptdevice_uuid="$(blkid -o value -s UUID "$(cryptsetup status "${devname}" | grep device | awk '{print $2}')")"
-            if grep -q '^HOOKS=\(.*sd-encrypt.*\)$' /etc/mkinitcpio.conf 2>/dev/null; then
-                sdoptions+=" rd.luks.name=${cryptdevice_uuid}=${devname}"
+            if is_mkinitcpio_installed; then
+                if grep -q '^HOOKS=\(.*sd-encrypt.*\)$' /etc/mkinitcpio.conf 2>/dev/null; then
+                    sdoptions+=" rd.luks.name=${cryptdevice_uuid}=${devname}"
+                else
+                    sdoptions+=" cryptdevice=UUID=${cryptdevice_uuid}:${devname}"
+                fi
             else
-                sdoptions+=" cryptdevice=UUID=${cryptdevice_uuid}:${devname}"
+                sdoptions+=" rd.luks.name=${cryptdevice_uuid}=${devname}"
             fi
         fi
     done < <(lsblk -nslo NAME,TYPE /dev/disk/by-uuid/"${top_level_uuid}" 2>/dev/null)
@@ -458,6 +470,7 @@ EOF
 
 generate_entries() {
     if [[ "${USE_UKI,,}" = "yes" ]]; then
+        is_mkinitcpio_installed || die "UKI generation requires mkinitcpio"
         generate_uki_entries
     else
         generate_regular_entries
