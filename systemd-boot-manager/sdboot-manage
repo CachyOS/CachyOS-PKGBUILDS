@@ -481,6 +481,32 @@ remove_orphan_entries() {
     done
 }
 
+get_sdboot_version() {
+    grep -aoPm1 '#### LoaderInfo: systemd-boot \K[^#]+?(?= ####)' "$1" 2>/dev/null || true
+}
+
+update_sdboot() {
+    local src="/usr/lib/systemd/boot/efi/systemd-bootx64.efi"
+    local dst="${ESP}/EFI/systemd/systemd-bootx64.efi"
+    local src_ver dst_ver
+
+    if [ -f "${src}.signed" ]; then
+        src="${src}.signed"
+    fi
+
+    if [ -f "${src}" ] && [ -f "${dst}" ]; then
+        src_ver="$(get_sdboot_version "${src}")"
+        dst_ver="$(get_sdboot_version "${dst}")"
+
+        if [[ -n "${src_ver}" && -n "${dst_ver}" ]] && systemd-analyze compare-versions "${src_ver}" le "${dst_ver}"; then
+            echo "systemd-boot is already up to date, skipping."
+            return 0
+        fi
+    fi
+
+    bootctl --esp-path="${ESP}" update
+}
+
 # make sure we are root
 if [ "$EUID" -ne 0 ]; then
     die "sdboot-manage must be run as root"
@@ -495,7 +521,7 @@ case "${1:-}" in
         [ "${NO_AUTOGEN,,}" != "yes" ] && generate_entries
         ;;
     autoupdate)
-        [ "${NO_AUTOUPDATE,,}" != "yes" ] && bootctl --esp-path="${ESP}" update
+        [ "${NO_AUTOUPDATE,,}" != "yes" ] && update_sdboot
         ;;
     gen)
         REBUILD_UKI="yes" generate_entries
@@ -507,7 +533,7 @@ case "${1:-}" in
         setup_sdboot
         ;;
     update)
-        bootctl --esp-path="${ESP}" update
+        update_sdboot
         ;;
     *)
         usage
