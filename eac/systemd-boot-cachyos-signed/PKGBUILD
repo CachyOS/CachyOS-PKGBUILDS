@@ -11,7 +11,7 @@
 : "${_eac_sbsign_cert:=}"
 
 pkgname=systemd-boot-cachyos-signed
-_sdver=262.3
+_sdver=263
 _sdrel=1
 pkgver=${_sdver}_${_sdrel}
 pkgrel=1
@@ -22,13 +22,10 @@ license=('LGPL-2.1-or-later')
 depends=("systemd=${_sdver}-${_sdrel}")
 makedepends=('sbsigntools')
 options=('!strip' '!debug')
-source=("https://archive.archlinux.org/packages/s/systemd/systemd-${_sdver}-${_sdrel}-x86_64.pkg.tar.zst"{,.sig}
+source=("https://archive.archlinux.org/packages/s/systemd/systemd-${_sdver}-${_sdrel}-x86_64.pkg.tar.zst"
         "${pkgname}.hook"
         "${pkgname}-update")
 noextract=("systemd-${_sdver}-${_sdrel}-x86_64.pkg.tar.zst")
-validpgpkeys=(
-  02FD1C7A934E614545849F19A6234074498E9CEE  # Christian Hesse <eworm@archlinux.org>
-)
 
 _die() { error "$@" ; exit 1; }
 
@@ -67,7 +64,6 @@ package() {
     install -Dm755 "${pkgname}-update" "$pkgdir/usr/share/libalpm/scripts/${pkgname}-update"
 }
 
-b2sums=('eff8456a140edeaf178da826b2477497e1b3068bac952286b6d9ebac756dbb95d22b6e9aacdfe8c0aed5cea485fd6e228eacb5f032e03f1cb73d8f836d8cc84c'
-        'SKIP'
+b2sums=('17e5dd06f2125b34135424fa7f21b3f5426a28275d9c4d49e7b81d34693089b684eb99e083a52fedca2a2b4c5c29fe8354112f1c31cc595576914e1f57274159'
         '1c70f1f3b7de6c9c8060724740c14704db38709a888c8573088adc0acd2c810b1e17a7af1d9e9785d30a537cccc8bf69d92d128193be10d206077b8ac1db4c99'
         '6d0b18896a71046d407e2a7e141fe50a9c08c6408d76124f392496a352cf56a832cf2dfae239723f3e42cc008aca5151b8c8e63fc35e9d7460fc9cb0459fed39')
