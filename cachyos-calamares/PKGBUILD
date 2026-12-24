@@ -2,9 +2,9 @@
 # Maintainer: Vladislav Nepogodin <nepogodin.vlad@gmail.com>
 # Contributor: Philip Müller <philm[at]manjaro[dog]org>
 
-pkgname=cachyos-calamares
+pkgname=cachyos-calamares-next
 pkgver=3.4.2
-pkgrel=10
+pkgrel=14
 pkgdesc='Distribution-independent installer framework'
 arch=('x86_64')
 license=(GPL-3.0-or-later)
@@ -13,8 +13,7 @@ conflicts=('calamares')
 provides=('calamares')
 depends=(
   boost-libs
-  # should rebuild together with specific versio. e.g. to keep releases working having -next and w/o
-  cachyos-installer-libs
+  cachyos-installer-libs-next
   ckbcomp
   cryptsetup
   dmidecode
@@ -57,17 +56,12 @@ makedepends=(
 )
 sha256sums=('SKIP')
 # Bootloader
-source=(calamares::"git+${url}.git#branch=cachyos")
+source=(calamares::"git+${url}.git#branch=cachyos-dev")
 options=('!emptydirs')
 
 prepare() {
     cd ${srcdir}/calamares
-    # change version
-    _ver="$(cat CMakeLists.txt | grep -m3 -e "  VERSION" | grep -o "[[:digit:]]*" | xargs | sed s'/ /./g')"
-    _ver="$pkgver"
-    printf 'Version: %s-%s\n' "${_ver}" "${pkgrel}"
-    sed -i -e "s|\${CALAMARES_VERSION_MAJOR}.\${CALAMARES_VERSION_MINOR}.\${CALAMARES_VERSION_PATCH}|${_ver}-${pkgrel}|g" CMakeLists.txt
-    sed -i -e "s|CALAMARES_VERSION_RC 1|CALAMARES_VERSION_RC 0|g" CMakeLists.txt
+    sed -i "s/^set(CALAMARES_VERSION .*)/set(CALAMARES_VERSION ${pkgver}-${pkgrel})/" CMakeLists.txt
 }
 
 build() {
