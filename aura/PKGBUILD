@@ -27,6 +27,8 @@ prepare() {
   cd "${pkgname}-${pkgver}"
 
   cd rust
+  # The locked openssl-sys 0.9.103 does not support OpenSSL 4
+  cargo update -p openssl-sys --precise 0.9.119
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
