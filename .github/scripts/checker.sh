@@ -63,16 +63,16 @@ close_issue() {
 }
 
 
+issues_json=""
+refresh_issues() {
+  issues_json="$(github_api GET "issues?state=open&labels=out-of-date&sort=created&direction=asc&per_page=100" "")" || {
+    issues_json=""
+    return 1
+  }
+}
+
 find_existing_issue() {
-  local package="${1}"
-  local search_title="${package}: "
-
-  local issues_json="$(github_api GET "issues?state=open&labels=out-of-date&sort=created&direction=asc&per_page=100" "")"
-  local issue_number="$(jq -r --arg search_title "${search_title}" '.[] | select(.title | startswith($search_title)) | .number' <<< "${issues_json}" | head -n1)"
-
-  if [[ -n "${issue_number}" ]]; then
-    echo "${issue_number}"
-  fi
+  jq -r --arg search_title "${1}: " 'first(.[] | select(.title | startswith($search_title)) | .number) // empty' <<< "${issues_json}"
 }
 
 
@@ -98,10 +98,17 @@ check_package() {
   result="$(vercmp "${upstream_version}" "${pkgver}")"
   if (( result == 0 )); then
     echo "${pkgbase}: current version ${pkgver} is latest"
-    issue_number="$(find_existing_issue "${pkgbase}")"
+    # Only reuse a negative lookup for current packages. Check a fresh list
+    # before closing, creating or updating an issue.
+    if [[ -n "${issues_json}" ]] && issue_number="$(find_existing_issue "${pkgbase}")" && [[ -z "${issue_number}" ]]; then
+      return
+    fi
+    refresh_issues || return 1
+    issue_number="$(find_existing_issue "${pkgbase}")" || return 1
     if [[ -n "${issue_number}" ]]; then
       echo "${pkgbase}: current version ${pkgver} is latest, closing existing issue #${issue_number}"
       close_issue "${issue_number}" "Current version ${pkgver} is latest, closing the issue."
+      issues_json=""
     fi
 
   elif (( result > 0 )); then
@@ -110,7 +117,8 @@ check_package() {
     description="New upstream version ${upstream_version} is available for package ${pkgbase}.\n\nCurrent version: ${pkgver}\nUpstream version: ${upstream_version}\n\nPlease update the package."
     description="${description//\\n/$'\n'}"
 
-    issue_number="$(find_existing_issue "${pkgbase}")"
+    refresh_issues || return 1
+    issue_number="$(find_existing_issue "${pkgbase}")" || return 1
     if [[ -n "${issue_number}" ]]; then
       # Check if the issue is for the *same* upstream version (to avoid redundant updates)
       issue_title="$(github_api GET "issues/${issue_number}" "" | jq -r ".title")"
@@ -121,6 +129,7 @@ check_package() {
       fi
     else
       create_issue "${pkgbase}" "${title}" "${description}"
+      issues_json=""
     fi
   fi
 }
