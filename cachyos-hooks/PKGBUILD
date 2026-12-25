@@ -3,7 +3,7 @@
 # Contributor: Michael Bolden <me@sm9.dev>
 
 pkgname=cachyos-hooks
-pkgver=2026.10.23
+pkgver=2026.12.25
 pkgrel=1
 pkgdesc='CachyOS libalpm hooks'
 groups=('cachyos')
@@ -13,7 +13,16 @@ arch=('any')
 license=(GPL-3.0-or-later)
 url="https://github.com/cachyos/${pkgname}/"
 source=("git+https://github.com/CachyOS/cachyos-hooks#tag=$pkgver")
-sha512sums=('11d3e7cf639dc21a2311acb2ce0e7e143dc0e8e9d1aa84d77f06daae64654330d833daafbd2b8476661dd197cbee6978e61d904fdb89902aa340269dfdfc10ab')
+sha512sums=('e24976993ccf6b7c4706b62f39780412b3498c08266032435aca3ff7b6770ebc0ba57e2602b65eb8b7fefbd8771566c02fba8a1c6088b9d4ec9b68315c7f7109')
+
+build() {
+    cd "$pkgname"
+
+    # Compile translations
+    for po in po/*.po; do
+        msgfmt -c -o "${po%.po}.mo" "$po"
+    done
+}
 
 package() {
   cd "$pkgname"
@@ -26,4 +35,9 @@ package() {
   install -Dm755 cachyos-branding "$pkgdir/usr/share/libalpm/scripts/cachyos-branding"
   install -Dm755 cachyos-reboot-required "$pkgdir/usr/share/libalpm/scripts/cachyos-reboot-required"
   install -Dm755 update-initramfs "$pkgdir/usr/bin/update-initramfs"
+
+  # Install translations
+  for mo in po/*.mo; do
+      install -Dm644 "$mo" "$pkgdir/usr/share/locale/$(basename "$mo" .mo)/LC_MESSAGES/cachyos-reboot-required.mo"
+  done
 }
