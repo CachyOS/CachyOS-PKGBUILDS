@@ -1,0 +1,163 @@
+# Maintainer: Carl Smedstad <carsme@archlinux.org>
+# Maintainer: Sven-Hendrik Haase <svenstaro@archlinux.org>
+
+pkgbase=opencode
+pkgname=(
+  'opencode'
+  'opencode-desktop'
+)
+pkgver=2.6.7
+pkgrel=1.2
+pkgdesc='The open source coding agent'
+arch=('x86_64')
+url='https://github.com/anomalyco/opencode'
+license=('MIT')
+depends=('glibc')
+
+_cli_depends=('curl' 'icu' 'ripgrep' 'tar')
+_desktop_depends=(
+  'alsa-lib' 'at-spi2-core' 'cairo' 'dbus' 'fontconfig' 'hicolor-icon-theme'
+  'libcups' 'libdrm' 'libgcc' 'libglvnd' 'libstdc++' 'libx11' 'libxcb'
+  'libxcomposite' 'libxdamage' 'libxfixes' 'libxkbcommon' 'libxkbcommon-x11'
+  'libxrandr' 'mesa' 'nspr' 'nss' 'pango' 'sqlite' 'vulkan-icd-loader'
+  'wayland' 'xdg-utils' 'zstd'
+)
+makedepends=(
+  "${_cli_depends[@]}"
+  "${_desktop_depends[@]}"
+  'bun'
+  'cargo'
+  'git'
+  'nasm'
+  'rust-wasm'
+  'wasm-bindgen'
+  'zig'
+)
+options=(
+  '!debug'
+  '!lto'
+)
+source=(
+  "git+$url.git#tag=v$pkgver"
+  'build-web.sh'
+  'ai.opencode.desktop.desktop'
+  'ai.opencode.desktop.metainfo.xml'
+)
+b2sums=('cebbb1639ec70b45fbf0c0cf2510f5629bb2a0ace27a875120ef105a957d708cbffebf4a149adf69796c71629fff7336e8ce48976a8cb8fa074e9983b35390aa'
+        '47f26eb14c0e54fd456ae44a97ab4672982514afb24f36ee4699e01ecbc839c9633ac3ec32f921066663cc6759e66dfa940b707ef05289178a3eb7ec6a58e9ba'
+        '74d9fd74a5aad44afb275f0ff1e04f37d251aeb9613fae54fad129dd11eb3c212b86b760b500c2c36037fd85356b6224789f92cf6b065ced7339e9c9906b213c'
+        '141efa52adefb064f7a68f44a6611dc8a372f2f5b0c34f1f1013e9e16767175845c800b5521287c575af76982c163266e49b29d53730600f45d1c246866c6ad5')
+
+# Browser and Office engines are downloaded on first use. Update the hashes with
+# OPENCODE_CHANNEL=latest bash .github/release/engine-feed.sh --resolve-linux-pins <x64|arm64>
+case $CARCH in
+  x86_64*)
+    _target=linux-x64-baseline
+    _browser_wrapper_sha256=6105ec8794f4f1d6c1646642d737b054f9a3b420ad5b4ca73c4c6e343fa4ef6d
+    _browser_cef_sha256=ee19d19d4f5c6d23def5fd7f10172f4717e8cbbd84196ebdc5eaba1ddf1af5b1
+    _office_sha256=114816a21c5b99a537e521e158a3afeb18ca7344408c4c2cba43abd99a9cdc98
+    ;;
+  aarch64)
+    _target=linux-arm64
+    _browser_wrapper_sha256=dfa5032252fb9377a78aa84e94b267c74993baafa8ac76233bee80cb655f12b1
+    _browser_cef_sha256=4e4bdf2fa19e9fc36b9569e9fcd842326b2c6ddf50854e177fd97357423fc9ea
+    _office_sha256=a40beae0ea7aa9b3f9e47910f26e92c53649e56882ca2e032e2fa54f2946a36f
+    ;;
+esac
+
+prepare() {
+  cd $pkgbase
+  bun install --frozen-lockfile --ignore-scripts
+
+  cd packages/desktop
+  apps/desktop/scripts/set-crate-version.sh "$PWD" "$pkgver"
+
+  # wasm-bindgen needs the exact same version of the Rust crate
+  local bindgen
+  bindgen=$(wasm-bindgen --version)
+  sed -i "s/^wasm-bindgen = .*/wasm-bindgen = \"=${bindgen#* }\"/" apps/web/Cargo.toml
+
+  export CARGO_HOME="$srcdir/cargo"
+  local wasm=wasm32-unknown-unknown
+  cargo update -p wasm-bindgen -p js-sys -p web-sys -p wasm-bindgen-futures
+  cargo fetch --locked --target "$(rustc --print host-tuple)" --target "$wasm"
+
+  ln -sfnT "$CARGO_HOME"/git/checkouts/rune-*/* rune
+  local dir
+  for dir in rune/tools/{mermaid,spell}-wasm tools/terminal-wasm; do
+    cargo fetch --locked --target "$wasm" --manifest-path "$dir/Cargo.toml"
+  done
+}
+
+build() {
+  cd $pkgbase/packages/desktop
+  export CARGO_HOME="$srcdir/cargo"
+  export OPENCODE_RUNE_BUILD_CHANNEL=stable
+  export OPENCODE_RUNE_VERSION=$pkgver
+  export GHOSTTY_VT_CACHE_DIR="$srcdir/ghostty-vt"
+
+  export OPENCODE_BROWSER_ENGINE_TRUST=sha256:$_browser_wrapper_sha256
+  export OPENCODE_BROWSER_CEF_TRUST=sha256:$_browser_cef_sha256
+  export OPENCODE_OFFICE_ENGINE_TRUST=sha256:$_office_sha256
+
+  LIBSQLITE3_SYS_USE_PKG_CONFIG=1 ZSTD_SYS_USE_PKG_CONFIG=1 \
+    cargo build --frozen --profile release-thin -p opencode-desktop
+
+  # embedded in the CLI
+  bash "$srcdir/build-web.sh"
+
+  cd ../cli
+  OPENCODE_TARGET=$_target OPENCODE_VERSION=$pkgver \
+    bun run ./script/build.ts --skip-install --skip-ripgrep
+}
+
+package_opencode() {
+  depends+=("${_cli_depends[@]}")
+  optdepends=(
+    'wl-clipboard: clipboard support on Wayland'
+    'xclip: clipboard support on X11'
+  )
+  options+=('!strip') # stripping breaks the Bun executable
+
+  cd $pkgbase
+  install -vDm755 -t "$pkgdir/usr/bin" "packages/cli/dist/cli-$_target/bin/opencode"
+
+  install -vDm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
+
+  "$pkgdir/usr/bin/opencode" --completions bash \
+    | install -vDm644 /dev/stdin "$pkgdir/usr/share/bash-completion/completions/opencode"
+  "$pkgdir/usr/bin/opencode" --completions fish \
+    | install -vDm644 /dev/stdin "$pkgdir/usr/share/fish/vendor_completions.d/opencode.fish"
+  "$pkgdir/usr/bin/opencode" --completions zsh \
+    | install -vDm644 /dev/stdin "$pkgdir/usr/share/zsh/site-functions/_opencode"
+}
+
+package_opencode-desktop() {
+  pkgdesc+=' (desktop app)'
+  depends+=("${_desktop_depends[@]}" "opencode=$pkgver")
+
+  cd $pkgbase/packages/desktop
+
+  local share="$pkgdir/usr/share"
+  install -vDm755 -t "$pkgdir/usr/bin" target/release-thin/opencode-desktop
+
+  # The locale loader uses the executable name and checks files against this build.
+  install -vDm644 -t "$share/$pkgname/i18n" target/release-thin/i18n/*.{txt,spans}
+
+  # use the packaged CLI in place of the bundled one
+  install -vd "$share/opencode"
+  ln -vs ../../bin/opencode "$share/opencode/opencode-cli"
+  printf '%s\n' "$pkgver" > "$share/opencode/opencode-cli.version"
+
+  install -vDm644 -t "$share/applications" "$srcdir/ai.opencode.desktop.desktop"
+  install -vDm644 -t "$share/metainfo" "$srcdir/ai.opencode.desktop.metainfo.xml"
+  install -vDm644 -t "$share/licenses/$pkgname" LICENSE THIRD_PARTY_NOTICES.md
+
+  local size icons=apps/desktop/assets/icon-prod
+  local hicolor="$share/icons/hicolor"
+  for size in 16 22 24 32 48 64 128 256; do
+    install -vDm644 "$icons/linux/$size.png" \
+      "$hicolor/${size}x${size}/apps/ai.opencode.desktop.png"
+  done
+  install -vDm644 "$icons/art-512.png" "$hicolor/512x512/apps/ai.opencode.desktop.png"
+}
