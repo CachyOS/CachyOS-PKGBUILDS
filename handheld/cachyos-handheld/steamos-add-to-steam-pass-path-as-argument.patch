@@ -1,0 +1,31 @@
+From be209073a3be978b24b40f19c6d76ec44f64fcb5 Mon Sep 17 00:00:00 2001
+From: Peter Jung <ptr1337@cachyos.org>
+Date: Sat, 26 Dec 2026 09:43:28 +0100
+Subject: [PATCH] steamos-add-to-steam: Pass path as Python argument
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Keep filenames out of Python source code when adding non-Steam games. This prevents a crafted filename from executing code and allows quoted filenames to be added.
+
+Reported-by: André Jerleke <andre@nadox.se>
+---
+ usr/bin/steamos-add-to-steam | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/usr/bin/steamos-add-to-steam b/usr/bin/steamos-add-to-steam
+index 22d6d35..c6b175e 100755
+--- a/usr/bin/steamos-add-to-steam
++++ b/usr/bin/steamos-add-to-steam
+@@ -3,7 +3,7 @@
+ set -e
+ 
+ add_to_steam() {
+-    encodedUrl="steam://addnonsteamgame/$(python3 -c "import urllib.parse;print(urllib.parse.quote(\"$1\", safe=''))")"
++    encodedUrl="steam://addnonsteamgame/$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1")"
+     touch /tmp/addnonsteamgamefile
+     steam "$encodedUrl"
+ }
+-- 
+2.98.0
+
