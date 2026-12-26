@@ -1,0 +1,47 @@
+# The choice install.sh makes, for a package: a CPU family the boreas_smu module knows gets the CPU
+# temperature ceiling by default, and a choice already saved in /etc/boreas is kept. The module
+# (package boreas-smu-dkms) is asked for at boot only where the ceiling is switched on, so a CPU
+# it refuses never sees a failed module load.
+smu_choice() {
+    (cd /usr/lib/boreas && PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m boreas.ryzen install-choice) || true
+    if [ -f /etc/boreas/smu ]; then
+        mkdir -p /etc/modules-load.d
+        printf 'boreas_smu\n' > /etc/modules-load.d/boreas-smu.conf
+    else
+        rm -f /etc/modules-load.d/boreas-smu.conf
+    fi
+}
+
+post_install() {
+    smu_choice
+    cat <<'MSG'
+==> Boreas is installed but does not control anything yet.
+    To hand the laptop controls to it, open Boreas and choose "Enable Boreas", or run:
+
+        sudo boreas-setup enable
+
+    This masks asusd, supergfxd and power-profiles-daemon (they write to the
+    same hardware, so only one side can run) and starts boreasd.
+    To give them back:  sudo boreas-setup disable
+    Your user must be in the 'wheel' group to use the window and boreasctl.
+MSG
+}
+
+post_upgrade() {
+    smu_choice
+    # the service must not keep running the old code next to a new window
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl try-restart boreasd.service 2>/dev/null || true
+}
+
+pre_remove() {
+    # stops boreasd and brings back the services 'boreas-setup enable' masked
+    /usr/bin/boreas-setup disable --removing || true
+}
+
+post_remove() {
+    # bytecode Python wrote next to the code; the settings in /etc/boreas are kept
+    rm -rf /usr/lib/boreas/boreas
+    rm -f /etc/modules-load.d/boreas-smu.conf
+    rmdir /usr/lib/boreas 2>/dev/null || true
+}
