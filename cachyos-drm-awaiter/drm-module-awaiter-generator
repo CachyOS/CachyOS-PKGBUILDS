@@ -41,14 +41,18 @@ EOF
     fi
 }
 
+# modprobe needs several milliseconds for this, so do it once and not for every question
+function read_modprobe_config() {
+    modprobe_config="$(modprobe --showconfig | grep -E "^(blacklist|options) ")"
+}
+
 function is_module_forced() {
     local module="$1"
 
     while IFS= read -r value; do
         [[ "${value,,}" == "!${device}" ]] && return 1
         [[ "${value,,}" == "${device}" ]] && return 0
-    done < <(modprobe --showconfig \
-        | grep -Po "^options ${module} force_probe=\K(.*)$" \
+    done < <(grep -Po "^options ${module} force_probe=\K(.*)$" <<< "$modprobe_config" \
         | tr ',' '\n')
 
     return 1
@@ -72,8 +76,8 @@ function is_module_blocked() {
 function is_module_disabled() {
     local module="$1"
     is_module_blocked "$module" && return 0
-    modprobe --showconfig | grep -q "^blacklist ${module}\$" && return 0
-    modprobe --showconfig | grep -Eq "^options ${module} (.* )?modeset=0( |\$)" && return 0
+    grep -q "^blacklist ${module}\$" <<< "$modprobe_config" && return 0
+    grep -Eq "^options ${module} (.* )?modeset=0( |\$)" <<< "$modprobe_config" && return 0
     return 1
 }
 
@@ -128,6 +132,7 @@ function generate_load_target() {
         modinfo \
         modalias \
         modprobe \
+        modprobe_config \
         module \
         nvidia_module \
         sysfs \
@@ -144,6 +149,8 @@ function generate_load_target() {
             modules+=("$mod")
         fi
     }
+
+    read_modprobe_config
 
     while read -r class; do
         sysfs="${class%%/class}"
@@ -194,6 +201,8 @@ function generate_load_target() {
 
     if [[ -d /run/archiso && "$has_host_nvidia" == true ]]; then
         nvidia_module="$(archiso_nvidia_module)"
+        # it has written new modprobe files
+        read_modprobe_config
     fi
 
     if [ -n "$nvidia_module" ] && is_module_disabled "$nvidia_module"; then
