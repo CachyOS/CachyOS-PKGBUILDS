@@ -7,7 +7,7 @@ pkgname=(
   'opencode-desktop'
 )
 pkgver=2.6.7
-pkgrel=1
+pkgrel=1.2
 pkgdesc='The open source coding agent'
 arch=('x86_64')
 url='https://github.com/anomalyco/opencode'
@@ -140,6 +140,9 @@ package_opencode-desktop() {
 
   local share="$pkgdir/usr/share"
   install -vDm755 -t "$pkgdir/usr/bin" target/release-thin/opencode-desktop
+
+  # The locale loader uses the executable name and checks files against this build.
+  install -vDm644 -t "$share/$pkgname/i18n" target/release-thin/i18n/*.{txt,spans}
 
   # use the packaged CLI in place of the bundled one
   install -vd "$share/opencode"
