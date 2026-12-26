@@ -1,0 +1,32 @@
+post_install() {
+    cat <<'MSG'
+==> The boreas_smu module is built for every kernel with headers installed
+    (linux-headers, linux-lts-headers, ...). The boreas package switches it on for the
+    Ryzen CPUs the module knows; there it is loaded as soon as it is built, and
+    'boreasctl status' shows "control": "smu-bridge". On another CPU the module is
+    not loaded and Boreas keeps the power-feedback controller.
+MSG
+}
+
+post_upgrade() {
+    echo "==> The updated boreas_smu module is used after the next boot."
+}
+
+pre_remove() {
+    # boreasd gives the CPU its default temperature ceiling back when it stops, which needs the
+    # module; it is started again without the module after removal
+    if systemctl is-active --quiet boreasd.service 2>/dev/null; then
+        : > /run/boreas-smu-dkms-restart
+        systemctl stop boreasd.service 2>/dev/null || true
+    fi
+}
+
+post_remove() {
+    # rmmod, not modprobe -r: the dkms hook removed the module file before this transaction, and
+    # modprobe finds nothing to unload once the file is out of modules.dep
+    rmmod boreas_smu 2>/dev/null || true
+    if [ -f /run/boreas-smu-dkms-restart ]; then
+        rm -f /run/boreas-smu-dkms-restart
+        systemctl start boreasd.service 2>/dev/null || true
+    fi
+}

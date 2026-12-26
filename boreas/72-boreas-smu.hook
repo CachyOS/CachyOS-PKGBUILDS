@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/src/boreas-smu-*/dkms.conf
+
+[Action]
+Description = Loading the boreas_smu module...
+When = PostTransaction
+Exec = /bin/sh -c 'if [ -f /etc/modules-load.d/boreas-smu.conf ] && [ ! -e /dev/boreas-smu ]; then modprobe -q boreas_smu && systemctl try-restart boreasd.service; fi; exit 0'
