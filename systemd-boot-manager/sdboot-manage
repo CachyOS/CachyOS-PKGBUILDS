@@ -486,11 +486,9 @@ remove_orphan_entries() {
             | uniq | sort) <(cat "${ESP}"/loader/entries/* | grep -i "^linux" | awk '{print $2}' \
             | uniq | sort)); do
         while read -r entry; do
-            local kerneldir="${entry%.*}"
-            if [ ! -d "/usr/src/${kerneldir##*/}" ]; then
-                remove_entry "${entry}"
-            fi
-        done < <(grep -l "${kernel}" "${ESP}"/loader/entries/*)
+            remove_entry "${entry}"
+        done < <(awk -v kernel="${kernel}" 'tolower($1) == "linux" && $2 == kernel { print FILENAME; nextfile }' \
+            "${ESP}"/loader/entries/*)
     done
 }
 
