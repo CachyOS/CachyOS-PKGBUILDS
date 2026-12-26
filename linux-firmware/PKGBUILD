@@ -195,20 +195,20 @@ package_amd-ucode() {
 
 package_linux-firmware-amd() {
   pkgdesc+=" - Firmware for non-GPU AMD devices"
-  license+=(LicenseRef-amd)
+  license+=(LicenseRef-amd{npu,-pmf,-sev,sof})
   depends=(linux-firmware-whence)
 
   mv -v ${pkgname#linux-firmware-}/* "${pkgdir}"
   make -C ${pkgbase} FIRMWAREDIR="${pkgdir}/usr/lib/firmware" dedup
 
-  install -Dm644 ${_licdir}/LICENSE.amd{npu,_pmf,-sev} \
+  install -Dm644 ${_licdir}/LICENSE.amd{npu,-pmf,-sev,sof} \
     -t "${pkgdir}/usr/share/licenses/${pkgname}"
 }
 
 package_linux-firmware-amdgpu() {
   pkgdesc+=" - Firmware for AMD Radeon GPUs"
   license+=(
-    LicenseRef-amdgpu
+    LicenseRef-amd{gpu,isp}
     MIT
   )
   depends=(linux-firmware-whence)
