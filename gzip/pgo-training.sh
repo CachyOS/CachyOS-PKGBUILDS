@@ -31,8 +31,10 @@ for i in 1 2 3; do "$GZ" -dc src.tar.6.gz > /dev/null; done
 tar -cf - -C "$CORPUS" gzip 2>/dev/null | "$GZ" -c | "$GZ" -dc > /dev/null
 
 # Many small files: in-place compress/decompress, recursive mode, multi-member streams.
-mkdir small && (cd "$CORPUS" && find gnulib/modules gnulib/tests -type f | head -n 3000) |
-  while read -r f; do cp "$CORPUS/$f" "small/$(echo "$f" | tr / _)"; done
+# Flatten the paths in one tar stream instead of running tr and cp for every file.
+mkdir small && (cd "$CORPUS" && find gnulib/modules gnulib/tests -type f -print0 | head -z -n 3000) |
+  tar -C "$CORPUS" --hard-dereference -cf - --null -T - |
+  tar -C small --transform='s,/,_,g' -xmf -
 "$GZ" -r small && "$GZ" -dr small
 cat small/* | "$GZ" -c > multi.gz; "$GZ" -c src.tar >> multi.gz; "$GZ" -dc multi.gz > /dev/null
 for f in $(ls small | head -n 500); do "$GZ" -9 -c "small/$f" | "$GZ" -dc > /dev/null; done
