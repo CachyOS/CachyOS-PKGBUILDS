@@ -3,17 +3,19 @@
 
 pkgname=cachyos-handheld
 pkgver=1.4.3
-pkgrel=2
+pkgrel=3
 arch=('any')
 license=('GPL-3.0-later')
 pkgdesc='CachyOS - Handheld!'
 url='https://github.com/CachyOS/CachyOS-Handheld'
-source=("git+$url?signed#tag=$pkgver")
+source=("git+$url?signed#tag=$pkgver"
+        'steamos-add-to-steam-pass-path-as-argument.patch')
 install="$pkgname.install"
 options=(!strip !debug)
 provides=('cachyos-deckify')
 replaces=('cachyos-deckify')
-sha256sums=('d5e537af412625c08d658a477c5eb4abc41e690365d94564ae2ce933b6b63bb7')
+sha256sums=('d5e537af412625c08d658a477c5eb4abc41e690365d94564ae2ce933b6b63bb7'
+            '9b07342dfe79452760501336c98e739c416644c15f5c20fea6bbafdbe90ae813')
 validpgpkeys=(
   E8B9AA39F054E30E8290D492C3C4820857F654FE  # Peter Jung <admin@ptr1337.dev>
   B1B70BB1CD56047DEF31DE2EB62C3D10C54D5DA9  # Vladislav Nepogodin <nepogodin.vlad@gmail.com>
@@ -36,6 +38,7 @@ depends=(
 prepare() {
   cd "$srcdir/CachyOS-Handheld"
   git revert -n a2a30f431137228906b507d034dd799628b40315
+  patch -Np1 -i "$srcdir/steamos-add-to-steam-pass-path-as-argument.patch"
 }
 
 package() {
