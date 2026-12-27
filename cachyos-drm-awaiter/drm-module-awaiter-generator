@@ -73,6 +73,7 @@ function is_module_disabled() {
     local module="$1"
     is_module_blocked "$module" && return 0
     modprobe --showconfig | grep -q "^blacklist ${module}\$" && return 0
+    modprobe --showconfig | grep -q "^install ${module}[[:space:]].*" && return 0
     modprobe --showconfig | grep -Eq "^options ${module} (.* )?modeset=0( |\$)" && return 0
     return 1
 }
