@@ -1,0 +1,93 @@
+From 8fce21f41308a2c677e5d04a572fc4b503aa115b Mon Sep 17 00:00:00 2001
+From: Peter Jung <admin@ptr1337.dev>
+Date: Sun, 27 Dec 2026 08:06:50 +0100
+Subject: [PATCH] Fix NVIDIA 470.256.02 driver for Linux 7.4
+
+The reset hooks of struct drm_plane_funcs and struct drm_crtc_funcs were
+removed in favour of atomic_create_state, along with the
+drm_atomic_helper_{plane,crtc}_reset() helpers.
+
+Implement atomic_create_state for both. The driver subclasses the plane
+and CRTC states, so allocate the driver's own types instead of using the
+generic helpers, which only allocate the base state.
+---
+ nvidia-drm/nvidia-drm-crtc.c | 47 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/nvidia-drm/nvidia-drm-crtc.c b/nvidia-drm/nvidia-drm-crtc.c
+index c74f168..b89357e 100644
+--- a/nvidia-drm/nvidia-drm-crtc.c
++++ b/nvidia-drm/nvidia-drm-crtc.c
+@@ -435,11 +435,35 @@ static void nv_drm_plane_atomic_destroy_state(
+     nv_drm_free(to_nv_drm_plane_state(state));
+ }
+ 
++// Rel. commit "drm/plane: Remove reset" (Maxime Ripard, 16 Sep 2026)
++// The driver subclasses the plane state, so allocate the full
++// nv_drm_plane_state rather than using drm_atomic_helper_plane_create_state().
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++static struct drm_plane_state *
++nv_drm_plane_atomic_create_state(struct drm_plane *plane)
++{
++    struct nv_drm_plane_state *nv_plane_state =
++        nv_drm_calloc(1, sizeof(*nv_plane_state));
++
++    if (nv_plane_state == NULL) {
++        return ERR_PTR(-ENOMEM);
++    }
++
++    __drm_atomic_helper_plane_state_init(&nv_plane_state->base, plane);
++
++    return &nv_plane_state->base;
++}
++#endif
++
+ static const struct drm_plane_funcs nv_plane_funcs = {
+     .update_plane           = drm_atomic_helper_update_plane,
+     .disable_plane          = drm_atomic_helper_disable_plane,
+     .destroy                = nv_drm_plane_destroy,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++    .atomic_create_state    = nv_drm_plane_atomic_create_state,
++#else
+     .reset                  = drm_atomic_helper_plane_reset,
++#endif
+     .atomic_get_property    = nv_drm_plane_atomic_get_property,
+     .atomic_set_property    = nv_drm_plane_atomic_set_property,
+     .atomic_duplicate_state = nv_drm_plane_atomic_duplicate_state,
+@@ -554,10 +578,33 @@ static void nv_drm_atomic_crtc_destroy_state(struct drm_crtc *crtc,
+     nv_drm_free(nv_state);
+ }
+ 
++// Rel. commit "drm/crtc: Remove reset" (Maxime Ripard, 15 Sep 2026)
++// The driver subclasses the CRTC state, so allocate the full
++// nv_drm_crtc_state rather than using drm_atomic_helper_crtc_create_state().
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++static struct drm_crtc_state *
++nv_drm_atomic_crtc_create_state(struct drm_crtc *crtc)
++{
++    struct nv_drm_crtc_state *nv_state = nv_drm_calloc(1, sizeof(*nv_state));
++
++    if (nv_state == NULL) {
++        return ERR_PTR(-ENOMEM);
++    }
++
++    __drm_atomic_helper_crtc_state_init(&nv_state->base, crtc);
++
++    return &nv_state->base;
++}
++#endif
++
+ static struct drm_crtc_funcs nv_crtc_funcs = {
+     .set_config             = drm_atomic_helper_set_config,
+     .page_flip              = drm_atomic_helper_page_flip,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++    .atomic_create_state    = nv_drm_atomic_crtc_create_state,
++#else
+     .reset                  = drm_atomic_helper_crtc_reset,
++#endif
+     .destroy                = nv_drm_crtc_destroy,
+     .atomic_duplicate_state = nv_drm_atomic_crtc_duplicate_state,
+     .atomic_destroy_state   = nv_drm_atomic_crtc_destroy_state,
+-- 
+2.98.0
+
