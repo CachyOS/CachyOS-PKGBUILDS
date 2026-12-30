@@ -1,0 +1,103 @@
+# Maintainer: Ahmed Ghanem <15038151+6h4n3m@users.noreply.github.com>
+
+pkgbase=libva-vulkan-driver
+pkgname=(
+  libva-vulkan-driver
+  libva-vulkan-driver-tools
+)
+pkgver=0.1.0.r819.gea8f77c
+pkgrel=1
+pkgdesc="VA-API driver on top of Vulkan Video"
+arch=(x86_64)
+url="https://github.com/nvpro-samples/vk_video_samples/tree/vaapi-vulkan_drv_video/vk_video_vaapi"
+license=(
+  Apache-2.0
+  MIT
+  BSD-3-Clause
+)
+depends=(
+  glibc
+  glslang
+  libgcc
+  libstdc++
+  vulkan-icd-loader # dlopen'd at runtime
+)
+makedepends=(
+  cmake
+  git
+  libva
+  ninja
+  python
+)
+_commit=ea8f77cb903b07cab88f4ef49c61f1c123d9b1f4 # vaapi-vulkan_drv_video
+_vkheaders=1.4.372 # vulkan_headers_version in packaging/rpm/vulkan-va-driver.spec
+source=(
+  "vk_video_samples::git+https://github.com/nvpro-samples/vk_video_samples.git#commit=$_commit"
+  "vulkan-headers-$_vkheaders.tar.gz::https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v$_vkheaders.tar.gz"
+)
+sha256sums=('b4aad3637b47f024cfa6dce424e83b0a68dc2f2d786de0a48eaaec59f133d5f1'
+            '836b7b577972bbc7b263a0f42471dae3763f73b1c9936c07995abf53daaaa182')
+
+pkgver() {
+  cd vk_video_samples
+  local _ver
+  _ver=$(sed -n 's/^#define VKVA_VERSION_STRING "\(.*\)"/\1/p' vk_video_vaapi/src/core/VkVaDriver.h)
+  printf "%s.r%s.g%s" "$_ver" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+  CFLAGS+=" -fmacro-prefix-map=$srcdir/vk_video_samples=."
+  CXXFLAGS+=" -fmacro-prefix-map=$srcdir/vk_video_samples=."
+
+  local cmake_options=(
+    -D CMAKE_BUILD_TYPE=None
+    -D CMAKE_INSTALL_PREFIX=/usr
+    -D CMAKE_INSTALL_LIBDIR=lib
+    -D BUILD_VAAPI_DRIVER=ON
+    -D VKVA_DRIVER_ONLY=ON
+    -D FETCHCONTENT_FULLY_DISCONNECTED=ON
+    -D FETCHCONTENT_SOURCE_DIR_VULKAN-HEADERS="$srcdir/Vulkan-Headers-$_vkheaders"
+    -W no-author
+  )
+
+  cmake -S vk_video_samples -B build -G Ninja "${cmake_options[@]}"
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure --stop-on-failure -L device-free
+}
+
+package_libva-vulkan-driver() {
+  optdepends=(
+    'libva: VA-API client library that loads this driver'
+    'libva-utils: vainfo utility to query supported profiles'
+    'libva-vulkan-driver-tools: capture driver and debugging tools'
+    'vulkan-driver: Vulkan ICD exposing VK_KHR_video_* extensions'
+  )
+  install=libva-vulkan-driver.install
+
+  DESTDIR="$pkgdir" cmake --install build --component driver
+
+  cd vk_video_samples
+  install -Dm644 vk_video_vaapi/README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 packaging/debian/copyright "$pkgdir/usr/share/licenses/$pkgname/COPYRIGHT"
+}
+
+package_libva-vulkan-driver-tools() {
+  pkgdesc+=" (capture driver and debugging tools)"
+  optdepends=(
+    'libva: VA-API client library for vulkan_capture_drv_video.so'
+    'libva-vulkan-driver: Vulkan Video VA-API driver'
+    'vulkan-driver: Vulkan ICD for GPU tools (vkva-device-probe, vkva-encode-device)'
+  )
+
+  DESTDIR="$pkgdir" cmake --install build --component tools
+
+  cd vk_video_samples
+  install -Dm644 -t "$pkgdir/usr/share/man/man1" packaging/man/*.1
+  install -Dm644 packaging/README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 packaging/debian/copyright "$pkgdir/usr/share/licenses/$pkgname/COPYRIGHT"
+}
