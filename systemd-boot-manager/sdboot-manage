@@ -158,9 +158,26 @@ unset -f _systemd_boot_manager_uki_override
     echo "${OVERRIDE_END}" >> "${preset}"
 }
 
+# sdboot-manage names its entries after the kernel they boot, with an additional
+# -fallback suffix in older versions
+is_foreign_entry() {
+    local name kernel
+
+    name="$(basename "$1" .conf)"
+    kernel="$(awk '$1 == "linux" { print $2; exit }' "$1" 2>/dev/null)"
+    kernel="${kernel#/}"
+    kernel="${kernel#vmlinuz-}"
+
+    [[ "${name}" != "${kernel}" && "${name}" != "${kernel}-fallback" ]]
+}
+
 # removes a systemd-boot entry
 remove_entry() {
-    [[ ${1} =~ ^$(get_entry_root "${ESP}").* || "${PRESERVE_FOREIGN,,}" != "yes" ]] && rm -f "$1"
+    if [[ "${PRESERVE_FOREIGN,,}" == "yes" ]] && is_foreign_entry "$1"; then
+        return 0
+    fi
+
+    rm -f "$1"
 }
 
 # installs and configures systemd-boot
