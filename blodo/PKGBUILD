@@ -1,0 +1,64 @@
+# Maintainer: sogik <sogik@users.noreply.github.com>
+
+pkgname=blodo-bin
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="Look at your files, find them and move them around"
+arch=(x86_64 aarch64)
+url="https://github.com/sogik/blodo"
+license=(MIT)
+# What the binary links against (readelf -d), minus the two the AppImage carries itself. Three are
+# not linked at all: vulkan-icd-loader is opened at runtime, xkeyboard-config is the data the
+# bundled libxkbcommon reads, and hicolor-icon-theme owns the icon's directory.
+depends=(fontconfig freetype2 fribidi gcc-libs harfbuzz libxcb wayland
+         hicolor-icon-theme vulkan-icd-loader xkeyboard-config)
+# Everything else Blodo can use if it finds it on the system.
+optdepends=(
+  'ffmpeg: videos and song covers'
+  'poppler: PDF previews'
+  '7zip: 7z archives'
+  'libarchive: tar and other archives'
+  'lz4: lz4 archives'
+  'xdg-utils: open files with the default app'
+  'vulkan-driver: required to open a window, choose the driver for your GPU or vulkan-swrast for software rendering'
+  'gvfs: network folders (SFTP, FTP, WebDAV)'
+  'gvfs-smb: SMB network folders'
+  'gvfs-nfs: NFS network folders'
+)
+# The AppImage is already stripped and complete; pacman must not redo its work.
+options=(!strip !debug)
+# Named by version, so a cached download of an older release is never reused.
+source_x86_64=("$pkgname-$pkgver-x86_64.AppImage::https://github.com/sogik/blodo/releases/download/v$pkgver/Blodo-x86_64.AppImage")
+sha256sums_x86_64=('562f034cba1792410887b7cbe9b3895b40094836a716873cde7580ff1619b349')
+source_aarch64=("$pkgname-$pkgver-aarch64.AppImage::https://github.com/sogik/blodo/releases/download/v$pkgver/Blodo-aarch64.AppImage")
+sha256sums_aarch64=('898e05cd1e9f62d93d901b608fc7f3c8b6502a0d58f0e5dbcc38c8d11d246555')
+
+package() {
+  cd "$srcdir"
+  local app="$pkgname-$pkgver-$CARCH.AppImage"
+  chmod +x "$app"
+  # The runtime unpacks itself; no FUSE needed.
+  "./$app" --appimage-extract >/dev/null
+  local root="$srcdir/squashfs-root"
+
+  # The binary keeps the rpath $ORIGIN/../lib, so it sits one directory above its libraries.
+  install -Dm755 "$root/usr/bin/blodo" "$pkgdir/usr/lib/blodo/bin/blodo"
+  mkdir -p "$pkgdir/usr/bin" "$pkgdir/usr/lib/blodo/lib" "$pkgdir/usr/share/blodo" \
+    "$pkgdir/usr/share/applications" "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  install -m755 "$root"/usr/lib/* "$pkgdir/usr/lib/blodo/lib/"
+  ln -s /usr/lib/blodo/bin/blodo "$pkgdir/usr/bin/blodo"
+  install -m644 "$root"/usr/share/blodo/* "$pkgdir/usr/share/blodo/"
+  # Blodo looks for its assets in ../share/blodo from the real path of the binary.
+  mkdir -p "$pkgdir/usr/lib/blodo/share"
+  ln -s /usr/share/blodo "$pkgdir/usr/lib/blodo/share/blodo"
+  install -m644 "$root/blodo.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/blodo.svg"
+
+  # The menu entry that comes in the AppImage, minus the AppImage-only marker.
+  sed '/^X-AppImage-Version=/d' "$root/blodo.desktop" > "$pkgdir/usr/share/applications/blodo.desktop"
+  chmod 644 "$pkgdir/usr/share/applications/blodo.desktop"
+
+  # Licences of the program, of Blood, of wgpu-native and of the bundled libraries.
+  install -dm755 "$pkgdir/usr/share/licenses"
+  cp -a "$root/usr/share/licenses/blodo" "$pkgdir/usr/share/licenses/"
+  find "$pkgdir/usr/share/licenses/blodo" -type f -exec chmod 644 {} +
+}
