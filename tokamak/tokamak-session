@@ -1,0 +1,64 @@
+#!/bin/bash
+# Keep the distribution's Plasma session, services and user caches intact.
+set -eu
+prefix=/opt/tokamak
+export TOKAMAK=1 QT_QUICK_CONTROLS_STYLE=org.kde.union
+export PATH="$prefix/bin:$PATH"
+export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export QT_PLUGIN_PATH="$prefix/lib/plugins:$prefix/lib/qt6/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+export QML2_IMPORT_PATH="$prefix/lib/qml:$prefix/lib/qt6/qml${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
+unset QML_IMPORT_PATH
+export XDG_DATA_DIRS="$prefix/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export XDG_CONFIG_DIRS="$prefix/etc/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
+if [[ -d $prefix/share/studio/mime ]]; then
+    export XDG_DATA_DIRS="$prefix/share/studio:$XDG_DATA_DIRS"
+fi
+# The development PIM stack must not upgrade a Plasma user's Akonadi DB.
+if [[ -x $prefix/bin/merkuro-calendar ]]; then
+    export AKONADI_INSTANCE=tokamak
+fi
+# Separate configuration keeps an existing Plasma layout out of this session.
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/tokamak"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/tokamak"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+
+# The user manager and activation bus predate the login session. Expose the
+# rebuilt services there only until logout. Never replace another override.
+units=${XDG_RUNTIME_DIR:?}/systemd/user.control
+services=$XDG_RUNTIME_DIR/dbus-1/services
+mkdir -p "$units" "$services"
+declare -A links=()
+activate() {
+    local src=$1 dest=$2/${1##*/}
+    if [[ -e $dest || -L $dest ]]; then
+        [[ $(readlink "$dest") == "$src" ]] || {
+            echo "Tokamak: existing runtime override at $dest" >&2
+            return 1
+        }
+    else
+        ln -sT "$src" "$dest"
+    fi
+    links["$dest"]=$src
+}
+reload() {
+    systemctl --user daemon-reload
+    busctl --user --timeout=5 call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
+}
+cleanup() {
+    local path
+    for path in "${!links[@]}"; do
+        if [[ $(readlink "$path") == "${links[$path]}" ]]; then
+            unlink "$path" || true
+        fi
+    done
+    reload || true
+}
+trap cleanup EXIT
+shopt -s nullglob
+for unit in "$prefix"/lib/systemd/user/*; do activate "$unit" "$units"; done
+for service in "$prefix"/share/dbus-1/services/*.service; do activate "$service" "$services"; done
+reload
+"$prefix/bin/startplasma-wayland" &
+child=$!
+trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 143' TERM HUP INT
+wait "$child"

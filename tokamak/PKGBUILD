@@ -1,0 +1,419 @@
+# Experimental session. Only the session entry and licenses go under /usr.
+pkgbase=tokamak
+pkgname=(tokamak-qt tokamak-desktop tokamak-applications tokamak-studio tokamak-office tokamak-merkuro)
+pkgver=20261231
+pkgrel=2
+pkgdesc='Tokamak Wayland session and companion applications'
+arch=(x86_64)
+url='https://tokam.ac/source/'
+license=(GPL-2.0-or-later LGPL-2.1-or-later LGPL-3.0-or-later BSD-2-Clause BSD-3-Clause MIT OFL-1.1)
+options=(!lto !debug !ccache)
+
+_qtver=6.12.1
+_qtdeps=("qt6-base=$_qtver" "qt6-declarative=$_qtver")
+_desktopdeps=(plasma-desktop plasma-workspace kwin kactivitymanagerd kglobalacceld
+         plasma-integration libkscreen kscreenlocker libksysguard kpipewire
+         kirigami-addons kquickcharts kdeclarative kwayland kdecoration
+         kaccounts-integration pulseaudio-qt libqalculate qcoro qt6-wayland
+         qt6-5compat qt6-svg
+         qt6-virtualkeyboard qt6-multimedia bash systemd dbus
+         flatpak networkmanager-qt kdoctools)
+_appdeps=(kimageannotator libkdcraw purpose qtkeychain-qt6 discount threadweaver
+          ktexteditor kpty knewstuff kparts
+          baloo baloo-widgets kimageformats poppler-qt6 exiv2)
+_studiodeps=(ffmpeg libraw libdrm fontconfig libva libsecret exiv2 qt6-quick3d qt6-shadertools)
+_officedeps=('libreoffice-still>=26.2' 'libreoffice-still<26.8' qt6-webengine)
+_pimdeps=(kdepim-runtime kcalendarcore kcontacts kholidays ktexttemplate ktextaddons
+          qgpgme libical xapian-core qtkeychain-qt6 purpose kdav qt6-location qt6-positioning prison)
+# makepkg resolves build dependencies before it evaluates split package functions.
+makedepends=("${_qtdeps[@]}" "${_desktopdeps[@]}" "${_appdeps[@]}" "${_studiodeps[@]}"
+             "${_officedeps[@]}" "${_pimdeps[@]}" libreoffice-still-sdk
+             boost cmake extra-cmake-modules ninja git rust corrosion python
+             wayland-protocols qt6-tools scim libibus vulkan-headers shaderc
+             bubblewrap shared-mime-info renderdoc libproxy libb2 double-conversion
+             mtdev tslib libxcb xcb-util-cursor xcb-util-wm xcb-util-keysyms libinput
+             libxkbcommon-x11 libglvnd sqlite systemd-libs libxrender glu libxss libxpresent libxres xcb-util-errors)
+
+_base=https://tokam.ac/source
+# Topological order. Each patch is against the adjacent KDE commit.
+_repos=(
+  plasma-wayland-protocols:81f22d75443d225e50d797f3888e2a6a3c308331
+  kconfig:6324f66b9c9e4a5adbbf76534e20d18f1e6486ce
+  kwidgetsaddons:1343e679a7fa093f76539bd87613e221f7d25c79
+  kguiaddons:7d8846b4477c1d0d5c539bb06de7bd8bb623a99e
+  kwindowsystem:55cc5d5dd995af5d81017fc51d26b5c257b6de9e
+  kdecoration:d79a132dff4aed18ccfc94de08f8237e6711a85c
+  cxx-rust-cssparser:855619191f3a57e3b5364322250316a4d5632ec5
+  kirigami:0630023370f1db263af6a42044fb7a2c0c402f59
+  union:544afdf897611d52b3502a3383c6dd0c02c43b2d
+  kio:a76227ca72b3ba5dd8dde068ca947638ebc6ff6a
+  plasma-activities:0c352dd7a9ebafe969ada5e3147b6373db2f53fd
+  plasma-activities-stats:a38633a0900ea006380fd784ffc03eae4225712f
+  kactivitymanagerd:84bb88c2efbeb12f4e0b14fa8cfe7e86a7373a93
+  kglobalacceld:9a37d7a11be2d2c0cf60347b0b884881ced18d84
+  libkscreen:eafdb00dac29d0821097dff4d0e5b75c3f4d1e43
+  libplasma:d5605cd574090436bd5e496f5bca41dde1e26eeb
+  kwin:542171f72349698596f777a73d2cf2d958c82ebf
+  solid:ff9be7e136b66638a44df64603b79e5f201f5eff
+  plasma-workspace:e6f49c81d96024d484d7fb2053dd329ef2e4248f
+  kcoreaddons:98ddce2d4a93baca7a87494ded544836b4964841
+  libksysguard:ea4bce3d0759ef9cea975375d60d8a58409092c1
+  plasma-desktop:d40cdb5574e6cf9dea91151470d6a387c467b196
+)
+_apps=(
+  dolphin:a1c643dc84419d7c5f6257499adfea7665674872
+  kate:0ad582f8181dc776744500042918f5589cda1b66
+  konsole:012b527dbe7a98902f6004895251e971f170b08f
+  gwenview:68ddbbd356ed27938cddd202bd16649d81e4fd38
+  okular:f69df8cd9736249d1f7712100b5b2f52f175dd20
+)
+_studio=(
+  plasma-studio:a4f24f4a82624d0402b9dee25b29bbed4a7038d1
+)
+_pim=(
+  kmime:1e24523fdfe9777090e71d36abaf7f54c424cab8
+  ksmtp:53d277f2e8ebfaeef6b35b6a753468b3a87d5164
+  kmbox:670bb9ff5acc1ef2f272f6f36985f983d74025ae
+  libkleo:7c1aae05a8ac5301befc6f460e2602acaa90d97e
+  grantleetheme:6cb70001e1ccf05051f6292385b95081644e682b
+  kimap:7670a07ce75de341d58247dd9199bf8b56e4d9db
+  kidentitymanagement:dc59eae497d29c57d8abc15b0a44adf46f983120
+  libkgapi:50294ef0990e43aab1755dc81ed7d4ed1374509e
+  kmailtransport:92c23ae39e0618424193fd52ef60bc0262adbc36
+  akonadi:52d329c063b1867b7d8b5129718a6cfe4875b56d
+  akonadi-mime:419bf856c72fc12f4906c4fac202533b877845ce
+  akonadi-contacts:3e5cdcbaacd2f78f06ed8dabe369d5067d6081e0
+  akonadi-search:4c7cf7db8e473450355db25a26e24ab7fe291d3d
+  akonadi-calendar:c4614b771c349a642b042328ab880fb2d58341c4
+  libksieve:f6f0f4a0384638254afdcf934f35a62fa7ed4c71
+  mimetreeparser:d2d4744c2af2f90ff452bca2c7033a332b97b113
+  kmail-account-wizard:49991058d7cc9a62de8856bce22c799af6748b80
+  merkuro:f92861050f74668100eaf4cd5aab93b35b79d214
+)
+_patched=("${_repos[@]}" "${_apps[@]}" "${_studio[@]}")
+for _entry in "${_pim[@]}"; do
+  case ${_entry%:*} in
+    akonadi|mimetreeparser|merkuro) _patched+=("$_entry") ;;
+  esac
+done
+source=()
+for _entry in "${_repos[@]}" "${_apps[@]}" "${_pim[@]}"; do
+  _name=${_entry%:*}
+  _rev=${_entry#*:}
+  source+=("$_name-$_rev.tar.gz::https://codeload.github.com/KDE/$_name/tar.gz/$_rev")
+done
+_rev=${_studio[0]#*:}
+source+=("plasma-studio-$_rev.tar.gz::https://invent.kde.org/niccolove/plasma-studio/-/archive/$_rev/plasma-studio-$_rev.tar.gz"
+         "tokamak-office-$pkgver.tar.gz::$_base/tokamak-office/tokamak-office.tar.gz")
+for _entry in "${_patched[@]}"; do
+  _name=${_entry%:*}
+  source+=("tokamak-$_name-$pkgver.patch::$_base/$_name/$_name.patch")
+done
+for _name in qtbase qtdeclarative; do
+  _tar=$_name-everywhere-src-$_qtver.tar.xz
+  source+=("$_tar::https://download.qt.io/archive/qt/${_qtver%.*}/$_qtver/submodules/$_tar"
+           "tokamak-$_name-$pkgver.patch::$_base/$_name/$_name.patch")
+done
+_wall=$_base/tokamak-theme/raw/wallpapers/GlassTokamak
+source+=("tokamak-theme-$pkgver.tar.gz::$_base/tokamak-theme/tokamak-theme.tar.gz"
+         "tokamak-system-$pkgver.tar.gz::$_base/tokamak-system/tokamak-system.tar.gz"
+         "GlassTokamak-$pkgver.json::$_wall/metadata.json"
+         "GlassTokamak-$pkgver.png::$_wall/contents/images/2400x1600.png"
+         "GlassTokamak-dark-$pkgver.png::$_wall/contents/images_dark/2400x1600.png"
+         tokamak-session)
+sha256sums=(
+  '4bb3cbc6a80ce6387317372af6225a437ef1aafa6e4ce5dab6261ec8d2db2c4f'
+  'c7bc776597ce097320cc3b84e96217a2c02c7423c046e64649d77aa7688f1820'
+  '27a3a1497e01d336ad436971347c6bda05e91ddb6407ae4771f6f9a00428f24e'
+  '93510384eb533410f081d9ca5e3c5ca50b280ae2526371253772c3a69128ef1b'
+  '53dbbed7b14ed02981683cd3cfea73eef855148a66ce3b09d0cbccd100ad6237'
+  '8462ce8063e66e7dfff4d0020a34d7d7c979e9d8ac9a6ffbb1cb768aa48d2eea'
+  '8960b751615f7c83fd3e6130406a2c3e4e02856dc7cc9d6ce3109c8583779aba'
+  'd3e1e90b49d9a8cd264cab8aa5548cc87f11b37d913a14ea24984a30615238ed'
+  '2a3d4ccb8967b22707764215419cfda09c0ae5c0d8b2830ee1cc08f76125d907'
+  'a341e84d45982c14536a9a07a2af4a93b110005ef20ab99dc88f76cce406a1d0'
+  'ddb57553fe8baf7ca70ed06de2e44be3a9ad8cb9ca8ab28a060b3e42ea5e1604'
+  '03e4941cfdb4929209f3a8d15dc7d49e1ca969114f8b189ba64692ac31750e31'
+  '388822364f7edb1e589bf95c36975a639bd3fa2a4720def80d9e89b34e933d12'
+  '83af0998a0e83463a8fc35409e73d91c23d20f28a0c9a53ead47fffa3478efba'
+  'eca76bf4122140726feb0c8d8f2a4523dd673f7ed0a6b3bdbebf126a0e9c6fe6'
+  'fdd2efb9f795a310d991ebbf005ad7e8dbf320d0202a4ea1655a5afae31d4217'
+  'e004ea49abf7c5030842ad810d51a0cf7ddc14dc6709326265be28f316e64e3a'
+  '439da4d1ddce65cba7ded613466f0335030d81dbc7897f395018fc2e150de33d'
+  '94e596653565c304605d69859aa0d9100ba62cd5ad45f3d1bcf9950b5211969b'
+  '37b744a40eac0a1e7ebb6b5413ebb6fd39ea46575b98458ffe4d561df444926e'
+  '6bbc55b8744e0ce9d5fd02fadc082db587c1a73db8e616e522ac6685a17e0954'
+  '17117d7b699dfdbb5844a05d35caea243d1729df3eb2413bc4ee3fb50c2488cf'
+  '55e92e308ed97f2ab485b3e13b28d442e9e068d07bb443975d82895900d5631b'
+  'a5b2b91e4187a0dac44b9d6e414ec411bf28201e70089ffe33f275cfaa97714b'
+  '7b54a077d0039153bdaddee12f6b4b3011fb07a67581d6c538e791e28729e554'
+  'b5310f17b224ae5d1e7c68aa25ba19addefa83fbf41043b5b43bd73dee77b301'
+  '4bb711051a87c410f19d59662fd7dd1bc5f548e81f15f476b61e0a8c9ea59d44'
+  '529490f6d50989a29b18f889c191deb963d31cf6b1a3cf1f5a0e9605558afc7b'
+  'c173b1481cfc721959f5e7155a742248e814d5f2a14f9d092ef6e708033318f2'
+  '258172d0f10a09aae688bd503cfb721ce6f57027b01e94f6c1f4bb85a7ce1a52'
+  'd688e4c68a6acc7d29ccdafad1a2923d0b2e1995b6c7b01917eeea9af95693b0'
+  '6e649a6b9d285c915ff8b26a0b6ebc4b59f82317bc9ef868fe748c339e744ddd'
+  '7895897b51a549ddb4dda823cff1898dbe4e69dad732462bdb8fdf7beb7439e7'
+  'cdace442448b71f3caf2d894260573247381d63d597b7bcddefb47add8060636'
+  '281f31afcf95e67312786c73d299612f12103a058df7d616aa3e09a7efe20b83'
+  'd1a33ced124036e26bf341960a8ee4ddb7d20ea675d4ec5b518e53c2c71fac22'
+  'ce4b17286f1745b1483897512f913a858ab9387e4b4a2e1c37ba27fded3c7225'
+  '9c0fd7261084929e3855898fed7fd7ec1161625372aad151767d59c0afa80669'
+  'ec4c677fbd2ad0f93ab1c3661ecfa0b454e613ceb6e7e3061155b297873af803'
+  '1ded42f0485f07f26932feb6d947e17dfb0a145f675bb6f0fab0629c31f30cfb'
+  'e4f6319f19d371028317eca36d4d19e424dc13242261098322eeb61fdb7fbceb'
+  '2a0458ef422da4c624d4c2497413754b68bf0d940566cdf69b87e9453a93ace4'
+  '47b673f108734145201aaa315f3d3915a737655bc3223b9612752eda7e8a2ccd'
+  'e4b8dfcd9ae2797816097f6f83c91a2d771a274bfdc4e39f3ec4a840b9886b7f'
+  'e7901b3c7000672ecff9b0aee27290b4f6120c6e6045b3589c354624df1821b8'
+  'ef211d53cb33e762b0c057b721ef0f2c0954cb93b8aaa94f977d4a81902a098d'
+  'fa9ea63a3ba6f79ca63aa8588aa0de36f1298f17e4cd0d889ea9ff2080036225'
+  '79e20f18ae220a5d36593f64c3ce528ca1b91531319836c4acc8daaa3631e342'
+  '135532fc7224f165a3a1ff4fae406bd353f4d6c22348de0f9916e723aedfca0d'
+  '4a0f4695ce35b0ebd207a87061a3fd96ea9a925cf06ef5bd3e6917c61a530779'
+  '55302853a57b2c0bd1b671e3bfb05e2f88bf320de901520ed3d779a635304b35'
+  '019b299e38794909bb2c1cf19cfe2fb8989de1aecbbe3440dc5c91e82a8691b5'
+  '7f5a7604bf4d16149a9df1e107e25c0543aa4437c4689f0de7e8700a843ba3db'
+  '715d00986b4da006bf278cbb3e2045459fabf0a393087f1bce6a980438602420'
+  '52f4c3b43ec1539312e64681d9cbd367195d534fe19cada689d4d4c8424e7e20'
+  '03db06dcb9efbbbb38f2dc46a8104944e714a0ec79c2947a37b64cf13a31da77'
+  'ca5584bfba16d60f8f22b1a5f6493d3e81656c515d99bf9cb23e44e5e74ea1ef'
+  'e7ade5533fc80af5dd7715a8715bb4095a5d1ae448551651c7f009f2e712e7b3'
+  'be8ab53b2d631466c7caa76e99a52d72b5199f9622f137d5f405d91f1b9ef019'
+  '25da809df5128f6cf5aa35507b33683e62a238e915585e3e06e290669c99a42d'
+  '0b034940ea2f28be406944ebd047abc59557a6e3fe69f6b5750de2e1e5ff40e9'
+  'cc5bdb706176df73231a6f3daf130098ed32bfa5916bbddfb7a97ea063a9b77e'
+  '34c84d7aa82310d7da295eee2e617c1643ea88e3fd9474ced9d1867d98861704'
+  '9b2b4cf270b4cc77b487316ca2fd9c9c97ee1047110045108f631b1e572b605f'
+  'b9ba91f2b5d011a47af188f60bdad1725e6e683c28fe10c12dd28ad1d37e6bc1'
+  '009cf9ba8641c3c7ebc82c9b77d5e2c5ab7ce9a17b89be077c4d2443753e4500'
+  '9af75f709e3f914d0ae7c41740c72fcf86e3d99e4742e9a37d851df22bb5a450'
+  '85838bb57696fc73c78613632e10e69cb771dbc9cc7739c0029330e381cb3d4e'
+  '2c4619c84af8817a0d6bd000fc755ece875b5e78dc2ac7c2a314e4ca1369539c'
+  '675c2cfd476a63dec37a71888fa07f20463bc9e94821fdfe7a66f034c687d0cd'
+  '3131189810399ddfaf7a858657294fcfa95f8d50c441783bd13e93fc406bd346'
+  'b25bc280cc92641ce143675a9afa13d72e5d36ddf37a2a0b11510d85d7e1a7bc'
+  '3a9333714a343740b02e32f0f84162eaab44ef5f968dd2b6403ad24575f9752a'
+  '15853664800eb0b0aedfe6e7af2d5d09f4fbee849f10b9fecdd3b84ec78ca5b2'
+  'ee79380ca48f1bf0a81c99490e259dcb9faa070ebb2fc425684ca6fc27c43ee6'
+  '836cda3581a79113208928ae767629077e677760ac60f9c1ec42a20a1c938df1'
+  'c599782305abb8e302da4f86104167cef2825621773b5c9e1ae98d0b818cb72a'
+  'de9e506a138375ba7e53e05637af83342ae217a272f37f92df4584cfc01f174d'
+  'cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53'
+  'f7505f3f16cb96e861f5b1395bfe8cc048581864820fdffbe266a8e8e72c05bc'
+  '91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc'
+  '41aa4972d219a0e6a476bf8100a710c18e367fba2eb89b0525265eeb5de978b5'
+  '662d93d6f641ad661f7fb61103b705dbf930d83549e39190cff01efe7d1426e0'
+  '0b95bb9569d6416f03bbbd6ceadd8c09a50e5b5d382a11d95e231b27748c9bf5'
+  'e2d64351cc0a7fcc44ae1d0f6658d79db13e8dd59576e25c54a237164f694fa7'
+  '55a1abcafb78ed32b9e4ab018c8ce2190a7b7c764f92a30dafae58d275eeeeea'
+  '2f4e371e8597d4503ce6b498ed81c1fa09d9b393227b2b31b396ca518c3d9a00'
+  '7388d199616ab7d8abfe0923313ba0f888b758a3fd4a0edbe1f299191a0845b8'
+)
+
+prepare() {
+  local entry name
+  for entry in "${_patched[@]}" "qtbase:everywhere-src-$_qtver" "qtdeclarative:everywhere-src-$_qtver"; do
+    name=${entry%:*}
+    GIT_CEILING_DIRECTORIES="$srcdir" git -C "$name-${entry#*:}" apply --whitespace=nowarn "$srcdir/tokamak-$name-$pkgver.patch"
+  done
+  # A nonzero integer reaches isRemovable(QModelIndex) before a folder is selected.
+  sed -i 's/property var collectionId: -1$/property var collectionId: null/'     merkuro-*/src/mail/qml/mailboxselector/MailBoxList.qml
+  # The theme archive omits the wallpaper referenced by both global themes.
+  local wall=tokamak-theme/wallpapers/GlassTokamak
+  install -Dm644 "GlassTokamak-$pkgver.json" "$wall/metadata.json"
+  install -Dm644 "GlassTokamak-$pkgver.png" "$wall/contents/images/2400x1600.png"
+  install -Dm644 "GlassTokamak-dark-$pkgver.png" "$wall/contents/images_dark/2400x1600.png"
+  cargo fetch --locked --manifest-path akonadi-search-*/agent/rs/htmlparser/Cargo.toml
+  cargo fetch --locked --manifest-path cxx-rust-cssparser-*/rust/Cargo.toml
+}
+
+_qt_stage() {
+  local mod=$1 lib so installed candidate file path header
+  shift
+  for lib; do
+    so=libQt6$lib.so.$_qtver
+    candidate=$srcdir/build/$mod/lib/$so
+    installed=/usr/lib/$so
+    echo "Checking $so"
+    diff -u <(objdump -p "$installed" | grep -E 'NEEDED|SONAME|RUNPATH') \
+            <(objdump -p "$candidate" | grep -E 'NEEDED|SONAME|RUNPATH') || return 1
+    LC_ALL=C comm -23 <(nm -D --defined-only "$installed" | awk '{print $3}' | LC_ALL=C sort -u) \
+                      <(nm -D --defined-only "$candidate" | awk '{print $3}' | LC_ALL=C sort -u) > "$srcdir/build/$lib.missing"
+    if [[ -s $srcdir/build/$lib.missing ]]; then
+      head "$srcdir/build/$lib.missing" >&2
+      return 1
+    fi
+    install -Dm755 "$candidate" "$srcdir/qt/usr/lib/$so"
+    ln -sfn "$so" "$srcdir/qt/usr/lib/libQt6$lib.so.6"
+  done
+  while read -r file; do
+    header=${file##*/}
+    path=$(find /usr/include/qt6 -name "$header" -type f)
+    [[ -f $path ]] || return 1
+    install -Dpm644 "$srcdir/$mod-everywhere-src-$_qtver/$file" "$srcdir/qt$path"
+  done < <(awk '/^\+\+\+ b\/src\/.*\.h$/ {print substr($2,3)}' "$srcdir/tokamak-$mod-$pkgver.patch")
+}
+
+# Show the build tools their final install paths without modifying the host.
+_in_prefix() {
+  local prefix=$1 f
+  shift
+  local -a mounts=()
+  # Overlay only patched files. Keep the system Qt tools and CMake configs.
+  while IFS= read -r -d '' f; do
+    mounts+=(--ro-bind "$f" "${f#"$srcdir/qt"}")
+  done < <(find "$srcdir/qt/usr" -type f -print0)
+  bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc \
+    --bind "$srcdir" "$srcdir" --tmpfs /opt \
+    --bind "$srcdir/$prefix/opt/tokamak" /opt/tokamak "${mounts[@]}" \
+    --setenv TMPDIR "$srcdir/build/tmp" --setenv CCACHE_DISABLE 1 --chdir "$srcdir" "$@"
+}
+
+_build_stack() {
+  set -eu
+  export CMAKE_PREFIX_PATH=/opt/tokamak PATH=/opt/tokamak/bin:$PATH
+  export LD_LIBRARY_PATH=/opt/tokamak/lib PKG_CONFIG_PATH=/opt/tokamak/lib/pkgconfig
+  export CARGO_NET_OFFLINE=true
+  local dest=$1 entry name tree
+  shift
+  local -a args
+  for entry; do
+    name=${entry%:*}
+    tree=${entry/:/-}
+    args=()
+    case $name in
+      union) args=(-UHAVE_WINDOW_ALPHA_CHANNEL_HINT) ;;
+      okular) args=('-DFORCE_NOT_REQUIRED_DEPENDENCIES=LibSpectre;DjVuLibre') ;;
+      akonadi) args=(-DDATABASE_BACKEND=SQLITE) ;;
+      libksieve) args=(-DBUILD_KSIEVECORE=OFF) ;;
+      libkgapi) args=(-DBUILD_SASL_PLUGIN=OFF) ;;
+    esac
+    echo "==> Building $name"
+    cmake -S "$tree" -B "build/$name" -G Ninja \
+      -DCMAKE_INSTALL_PREFIX=/opt/tokamak -DCMAKE_BUILD_TYPE=None \
+      -DKDE_INSTALL_USE_QT_SYS_PATHS=OFF -DBUILD_TESTING=OFF \
+      -DBUILD_DOCS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_PYTHON_BINDINGS=OFF "${args[@]}"
+    if [[ $name == union ]]; then
+      grep -qx 'HAVE_WINDOW_ALPHA_CHANNEL_HINT:INTERNAL=1' build/union/CMakeCache.txt
+    fi
+    cmake --build "build/$name"
+    DESTDIR="$PWD/$dest" cmake --install "build/$name"
+  done
+}
+
+build() {
+  export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-16}
+  mkdir -p {root,pimroot}/opt/tokamak build/tmp qt/usr/include
+  local -a qtflags=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+                    -DQT_BUILD_TESTS=OFF -DQT_BUILD_EXAMPLES=OFF -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON)
+  cmake -S "qtbase-everywhere-src-$_qtver" -B build/qtbase "${qtflags[@]}" \
+    -DINSTALL_BINDIR=lib/qt6/bin -DINSTALL_PUBLICBINDIR=usr/bin -DINSTALL_LIBEXECDIR=lib/qt6 \
+    -DINSTALL_DOCDIR=share/doc/qt6 -DINSTALL_ARCHDATADIR=lib/qt6 -DINSTALL_DATADIR=share/qt6 \
+    -DINSTALL_INCLUDEDIR=include/qt6 -DINSTALL_MKSPECSDIR=lib/qt6/mkspecs \
+    -DINSTALL_EXAMPLESDIR=share/doc/qt6/examples -DFEATURE_journald=ON -DFEATURE_libproxy=ON \
+    -DFEATURE_openssl_linked=ON -DFEATURE_system_sqlite=ON -DFEATURE_mimetype_database=OFF \
+    -DFEATURE_no_direct_extern_access=ON -DFEATURE_system_xcb_xinput=ON \
+    -DRenderDoc_INCLUDE_DIR=/usr/include -DFEATURE_graphicsframecapture=ON
+  cmake --build build/qtbase --target Gui Widgets
+  _qt_stage qtbase Gui Widgets
+  _in_prefix root cmake -S "qtdeclarative-everywhere-src-$_qtver" -B build/qtdeclarative "${qtflags[@]}"
+  _in_prefix root cmake --build build/qtdeclarative --target Quick QuickTemplates2 QuickWidgets
+  _qt_stage qtdeclarative Quick QuickTemplates2 QuickWidgets
+
+  local script
+  script="$(declare -f _build_stack)"$'\n_build_stack "$@"'
+  _in_prefix root bash -c "$script" bash root "${_repos[@]}" tokamak-theme
+  _in_prefix root bash -c "$script" bash appsroot "${_apps[@]}"
+  _in_prefix root bash -c "$script" bash studioroot "${_studio[@]}"
+  _in_prefix root bash -c "$script" bash officeroot tokamak-office
+  # The private PIM libraries need to find one another in dependency order.
+  _in_prefix pimroot bash -c "$script" bash pimroot "${_pim[@]}"
+}
+
+_licenses() {
+  local entry dir tree
+  for entry; do
+    tree=${entry/:/-}
+    dir="$pkgdir/usr/share/licenses/$pkgname/${entry%:*}"
+    if [[ -d $tree/LICENSES ]]; then
+      install -Dm644 -t "$dir" "$tree"/LICENSES/*.txt
+    else
+      install -Dm644 -t "$dir" "$tree"/COPYING*
+    fi
+  done
+}
+
+_install_tree() {
+  local root=$1
+  shift
+  mkdir -p "$pkgdir/opt"
+  cp -a --no-preserve=ownership "$root/opt/tokamak" "$pkgdir/opt/"
+  _licenses "$@"
+}
+
+package_tokamak-qt() {
+  pkgdesc='Five patched Qt libraries for the Tokamak session'
+  depends=("${_qtdeps[@]}")
+  license=(LGPL-3.0-only GPL-3.0-only BSD-3-Clause)
+  mkdir -p "$pkgdir/opt/tokamak"
+  cp -a --no-preserve=ownership qt/usr/lib "$pkgdir/opt/tokamak/"
+  _licenses "qtbase:everywhere-src-$_qtver" "qtdeclarative:everywhere-src-$_qtver"
+}
+
+package_tokamak-desktop() {
+  pkgdesc='Experimental Tokamak Wayland session for Plasma'
+  depends=("tokamak-qt=$pkgver-$pkgrel" "${_desktopdeps[@]}")
+  optdepends=('tokamak-applications: Dolphin, Kate, Konsole, Gwenview and Okular'
+              'tokamak-studio: Plasma Studio' 'tokamak-office: LibreOfficeKit frontend'
+              'tokamak-merkuro: Calendar, contacts and mail'
+              'libibus: IBus integration' 'scim: SCIM integration')
+  _install_tree root "${_repos[@]}" tokamak-theme
+  local p="$pkgdir/opt/tokamak"
+  install -Dm644 tokamak-system/session/tokamak.desktop "$pkgdir/usr/share/wayland-sessions/tokamak.desktop"
+  install -Dm755 tokamak-session "$p/libexec/tokamak-session"
+  install -Dm644 -t "$p/etc/xdg" tokamak-system/session/xdg/*
+  rm -rf "$p/share/wayland-sessions"
+  update-mime-database "$p/share/mime"
+}
+
+package_tokamak-applications() {
+  pkgdesc='Tokamak variants of Dolphin, Kate, Konsole, Gwenview and Okular'
+  depends=("tokamak-desktop=$pkgver-$pkgrel" "${_appdeps[@]}")
+  _install_tree appsroot "${_apps[@]}"
+}
+
+package_tokamak-studio() {
+  pkgdesc='Plasma Studio media editor for Tokamak'
+  depends=("tokamak-desktop=$pkgver-$pkgrel" "${_studiodeps[@]}")
+  _install_tree studioroot "${_studio[@]}"
+  local p="$pkgdir/opt/tokamak"
+  # Give this optional package its own MIME cache.
+  mkdir -p "$p/share/studio"
+  mv "$p/share/mime" "$p/share/studio/"
+  update-mime-database "$p/share/studio/mime"
+  find "$p/lib/qt6/qml" -name '*_qml_module_dir_map.qrc' -delete
+}
+
+package_tokamak-office() {
+  pkgdesc='Tokamak Office frontend for LibreOfficeKit 26.2'
+  depends=("tokamak-desktop=$pkgver-$pkgrel" "${_officedeps[@]}")
+  license=(GPL-2.0-or-later CC0-1.0)
+  _install_tree officeroot tokamak-office
+}
+
+package_tokamak-merkuro() {
+  pkgdesc='Merkuro with private KDE PIM libraries for Tokamak'
+  depends=("tokamak-desktop=$pkgver-$pkgrel" "${_pimdeps[@]}")
+  _install_tree pimroot "${_pim[@]}"
+  # Keep activation and storage separate from the distribution instance.
+  local p="$pkgdir/opt/tokamak" name=org.freedesktop.Akonadi.Control
+  local dbus="$p/share/dbus-1/services" units="$p/lib/systemd/user"
+  mv "$dbus/$name.service" "$dbus/$name.tokamak.service"
+  mv "$units/akonadi_control.service" "$units/tokamak-akonadi.service"
+  sed -i -e 's/^\(Name\|BusName\)=org.freedesktop.Akonadi.Control$/&.tokamak/' -e 's@/akonadi_control$@/akonadi_control --instance tokamak@' \
+    -e 's/akonadi_control.service/tokamak-akonadi.service/' "$dbus/$name.tokamak.service" "$units/tokamak-akonadi.service"
+  # The distro Akonadi packages already provide these two MIME definitions.
+  rm "$p/share/mime/packages/"{akonadi-mime,x-vnd.kde.contactgroup}.xml
+}
