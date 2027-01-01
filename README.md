@@ -6,7 +6,11 @@
 
 # CachyOS PKGBUILDS
 
-[CachyOS](https://cachyos.org/) PKGBUILDS is a collection of [PKGBUILD](https://wiki.archlinux.org/index.php/PKGBUILD) scripts for building and installing packages on any Arch Linux-based operating system.
+[CachyOS](https://cachyos.org/) PKGBUILDS is a collection of custom [PKGBUILD](https://wiki.archlinux.org/index.php/PKGBUILD) scripts for building and installing packages on any Arch Linux-based operating system.
+
+> [!NOTE]
+> If you just want to request some package in CachyOS repositories, please use
+> https://github.com/CachyOS/cachyos-aur-derived repo. CachyOS-PKGBUILDs, unlike aur-derived, contains only customized packages, with our patches or other additions like PGO.
 
 ## Prerequisites
 
