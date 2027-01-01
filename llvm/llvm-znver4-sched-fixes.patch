@@ -11,6 +11,10 @@ Upstream commits included:
 - 2488e6bb325d [X86][Znver4] Fix WriteMove throughput and remove Zn4WriteMaterialize32bitImm override (#250264)
 - cdfca93251b1 [X86] Fix Zen 3 and Zen 4 LEA scheduling predicates (#248664)
 - 11202cf2c455 [X86] Add SchedWriteShuffle256 for VALIGND/Q, remove redundant overrides, fix znver4 (#254259) (Znver4 only)
+- 18c78e2def41 [X86] Fix throughput values for 3-op LEA in znver3/4 scheduler (#254849)
+- 051ad54c4f6d [X86] Model the later index read of 3-operand LEAs on Znver3/4 (#248119)
+- b4f7697c4019 [X86][Znver4] Fix scalar FP compare and min/max throughput (#256276)
+- 4d7b8becefab [MCA] Allow move elimination for AVX512 moves on znver4 (#257649)
 
 Note: The llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512.s hunks from
 #249770 and #248233 are omitted because LLVM 23.1.7 does not include scalar
@@ -20,10 +24,14 @@ omitted because LLVM 23.1.7 does not include the mov immediate / segment
 register instructions in that test file. Only the Znver4 portion of #254259
 (X86ScheduleZnver4.td InstRW overrides and Znver4/resources-avx512{,vl}.s) is
 included; the SchedWriteShuffle256 class and Intel model cleanups are omitted
-because Zen 4 overrides all VALIGND/Q forms directly.
+because Zen 4 overrides all VALIGND/Q forms directly. For #256276, WriteFCmp64
+in X86ScheduleZnver4.td is updated to latency 2 (matching WriteFCmp) rather
+than deleted because LLVM 23.1.7 does not include SchedWriteFallback (#254701).
+The llvm/test/tools/llvm-mca/X86/Znver4/reg-move-elimination-avx-zmm.s hunk
+from #257649 is omitted because that test file does not exist in LLVM 23.1.7.
 
 diff --git a/llvm/lib/Target/X86/X86ScheduleZnver3.td b/llvm/lib/Target/X86/X86ScheduleZnver3.td
-index 044b77f..68bafdb 100644
+index 044b77f..85d5c99 100644
 --- a/llvm/lib/Target/X86/X86ScheduleZnver3.td
 +++ b/llvm/lib/Target/X86/X86ScheduleZnver3.td
 @@ -560,14 +560,7 @@ def Zn3WritePDEP_PEXT : SchedWriteRes<[Zn3ALU1]> {
@@ -42,24 +50,51 @@ index 044b77f..68bafdb 100644
  
  // This is for simple LEAs with one or two input operands.
  defm : Zn3WriteResInt<WriteLEA, [Zn3AGU012], 1, [1], 1>;     // LEA instructions can't fold loads.
-@@ -580,16 +573,10 @@ def Zn3Write3OpsLEA : SchedWriteRes<[Zn3ALU0123]> {
+@@ -575,30 +568,28 @@ defm : Zn3WriteResInt<WriteLEA, [Zn3AGU012], 1, [1], 1>;     // LEA instructions
+ // This write is used for slow LEA instructions.
+ def Zn3Write3OpsLEA : SchedWriteRes<[Zn3ALU0123]> {
+   let Latency = 2;
+-  let ReleaseAtCycles = [1];
++  let ReleaseAtCycles = [2];
+   let NumMicroOps = 2;
  }
  
- // On Znver3, a slow LEA is either a 3Ops LEA (base, index, offset),
+-// On Znver3, a slow LEA is either a 3Ops LEA (base, index, offset),
 -// or an LEA with a `Scale` value different than 1.
- def Zn3SlowLEAPredicate : MCSchedPredicate<
-   CheckAny<[
-     // A 3-operand LEA (base, index, offset).
-     IsThreeOperandsLEAFn,
+-def Zn3SlowLEAPredicate : MCSchedPredicate<
+-  CheckAny<[
+-    // A 3-operand LEA (base, index, offset).
+-    IsThreeOperandsLEAFn,
 -    // An LEA with a "Scale" different than 1.
 -    CheckAll<[
 -      CheckIsImmOperand<2>,
 -      CheckNot<CheckImmOperand<2, 1>>
 -    ]>
-   ]>
- >;
+-  ]>
+->;
++// On Znver3, a slow LEA is a 3Ops LEA (base, index, offset).
++def Zn3SlowLEAPredicate : MCSchedPredicate<IsThreeOperandsLEAFn>;
  
-@@ -609,15 +596,15 @@ def Zn3SlowLEA16r : SchedWriteRes<[Zn3ALU0123]> {
+ def Zn3WriteLEA : SchedWriteVariant<[
+     SchedVar<Zn3SlowLEAPredicate, [Zn3Write3OpsLEA]>,
+     SchedVar<NoSchedPred,         [WriteLEA]>
+ ]>;
+ 
+-def : InstRW<[Zn3WriteLEA], (instrs LEA32r, LEA64r, LEA64_32r)>;
++def Zn3ReadLEAIndexAdv : SchedReadAdvance<1>;
++
++// A 3-operand LEA (base, index and offset) reads its index one cycle after
++// its base.
++def Zn3ReadLEAIndex : SchedReadVariant<[
++  SchedVar<Zn3SlowLEAPredicate, [Zn3ReadLEAIndexAdv]>,
++  SchedVar<NoSchedPred, [ReadDefault]>]>;
++
++def : InstRW<[Zn3WriteLEA, ReadDefault, ReadDefault, Zn3ReadLEAIndex],
++             (instrs LEA32r, LEA64r, LEA64_32r)>;
+ 
+ def Zn3SlowLEA16r : SchedWriteRes<[Zn3ALU0123]> {
+   let Latency = 2; // FIXME: not from llvm-exegesis
+@@ -609,15 +600,15 @@ def Zn3SlowLEA16r : SchedWriteRes<[Zn3ALU0123]> {
  def : InstRW<[Zn3SlowLEA16r], (instrs LEA16r)>;
  
  // Integer multiplication
@@ -80,9 +115,18 @@ index 044b77f..68bafdb 100644
  defm : Zn3WriteResIntPair<WriteIMul64Imm, [Zn3Multiplier], 3, [1], 1>; // Integer 64-bit multiplication by immediate.
  defm : Zn3WriteResIntPair<WriteIMul64Reg, [Zn3Multiplier], 3, [1], 1>; // Integer 64-bit multiplication by register.
 diff --git a/llvm/lib/Target/X86/X86ScheduleZnver4.td b/llvm/lib/Target/X86/X86ScheduleZnver4.td
-index ac4d31d..225d958 100644
+index ac4d31d..07889ac 100644
 --- a/llvm/lib/Target/X86/X86ScheduleZnver4.td
 +++ b/llvm/lib/Target/X86/X86ScheduleZnver4.td
+@@ -332,7 +332,7 @@ def Zn4FPCLM01 : ProcResGroup<[Zn4FPCLM0, Zn4FPCLM1]>;
+ // Agner, 21.8 Register renaming and out-of-order schedulers
+ // The floating point register file has 192 vector registers
+ // of 512b each in zen4.
+-def Zn4FpPRF : RegisterFile<192, [VR64, VR128, VR256, VR512], [1, 1, 1, 1], [0, 1, 1],
++def Zn4FpPRF : RegisterFile<192, [VR64, VR128, VR256, VR512], [1, 1, 1, 1], [0, 1, 1, 1],
+                             6,  // Max moves that can be eliminated per cycle.
+                             0>; // Restrict move elimination to zero regs.
+ 
 @@ -518,7 +518,7 @@ def : InstRW<[Zn4WriteMOVSlow], (instrs MOV8rm, MOV8rm_NOREX, MOV16rm, MOVSX16rm
  
  defm : Zn4WriteResInt<WriteStore, [Zn4AGU012, Zn4Store], Znver4Model.StoreLatency, [1, 2], 1>;
@@ -122,24 +166,51 @@ index ac4d31d..225d958 100644
  
  // This is for simple LEAs with one or two input operands.
  defm : Zn4WriteResInt<WriteLEA, [Zn4AGU012], 1, [1], 1>;     // LEA instructions can't fold loads.
-@@ -593,16 +579,10 @@ def Zn4Write3OpsLEA : SchedWriteRes<[Zn4ALU0123]> {
+@@ -588,30 +574,28 @@ defm : Zn4WriteResInt<WriteLEA, [Zn4AGU012], 1, [1], 1>;     // LEA instructions
+ // This write is used for slow LEA instructions.
+ def Zn4Write3OpsLEA : SchedWriteRes<[Zn4ALU0123]> {
+   let Latency = 2;
+-  let ReleaseAtCycles = [1];
++  let ReleaseAtCycles = [2];
+   let NumMicroOps = 2;
  }
  
- // On Znver4, a slow LEA is either a 3Ops LEA (base, index, offset),
+-// On Znver4, a slow LEA is either a 3Ops LEA (base, index, offset),
 -// or an LEA with a `Scale` value different than 1.
- def Zn4SlowLEAPredicate : MCSchedPredicate<
-   CheckAny<[
-     // A 3-operand LEA (base, index, offset).
-     IsThreeOperandsLEAFn,
+-def Zn4SlowLEAPredicate : MCSchedPredicate<
+-  CheckAny<[
+-    // A 3-operand LEA (base, index, offset).
+-    IsThreeOperandsLEAFn,
 -    // An LEA with a "Scale" different than 1.
 -    CheckAll<[
 -      CheckIsImmOperand<2>,
 -      CheckNot<CheckImmOperand<2, 1>>
 -    ]>
-   ]>
- >;
+-  ]>
+->;
++// On Znver4, a slow LEA is a 3Ops LEA (base, index, offset).
++def Zn4SlowLEAPredicate : MCSchedPredicate<IsThreeOperandsLEAFn>;
  
-@@ -623,15 +603,15 @@ def Zn4SlowLEA16r : SchedWriteRes<[Zn4ALU0123]> {
+ def Zn4WriteLEA : SchedWriteVariant<[
+     SchedVar<Zn4SlowLEAPredicate, [Zn4Write3OpsLEA]>,
+     SchedVar<NoSchedPred,         [WriteLEA]>
+ ]>;
+ 
+-def : InstRW<[Zn4WriteLEA], (instrs LEA32r, LEA64r, LEA64_32r)>;
++def Zn4ReadLEAIndexAdv : SchedReadAdvance<1>;
++
++// A 3-operand LEA (base, index and offset) reads its index one cycle after
++// its base.
++def Zn4ReadLEAIndex : SchedReadVariant<[
++  SchedVar<Zn4SlowLEAPredicate, [Zn4ReadLEAIndexAdv]>,
++  SchedVar<NoSchedPred, [ReadDefault]>]>;
++
++def : InstRW<[Zn4WriteLEA, ReadDefault, ReadDefault, Zn4ReadLEAIndex],
++             (instrs LEA32r, LEA64r, LEA64_32r)>;
+ 
+ // values from uops.info
+ def Zn4SlowLEA16r : SchedWriteRes<[Zn4ALU0123]> {
+@@ -623,15 +607,15 @@ def Zn4SlowLEA16r : SchedWriteRes<[Zn4ALU0123]> {
  def : InstRW<[Zn4SlowLEA16r], (instrs LEA16r)>;
  
  // Integer multiplication
@@ -159,7 +230,21 @@ index ac4d31d..225d958 100644
  defm : Zn4WriteResIntPair<WriteMULX64, [Zn4Multiplier], 3, [1], 2>;    // Integer 32-bit Unsigned Multiply Without Affecting Flags.
  defm : Zn4WriteResIntPair<WriteIMul64Imm, [Zn4Multiplier], 3, [1], 1>; // Integer 64-bit multiplication by immediate.
  defm : Zn4WriteResIntPair<WriteIMul64Reg, [Zn4Multiplier], 3, [1], 1>; // Integer 64-bit multiplication by register.
-@@ -946,7 +926,7 @@ defm : Zn4WriteResXMMPair<WriteFRsqrt, [Zn4FPFDiv], 4, [1], 1>;  // Floating poi
+@@ -903,11 +887,11 @@ defm : Zn4WriteResXMMPair<WriteFAdd64, [Zn4FPFAdd01], 3, [1], 1>;  // Floating p
+ defm : Zn4WriteResXMMPair<WriteFAdd64X, [Zn4FPFAdd01], 3, [1], 1>; // Floating point double add/sub (XMM).
+ defm : Zn4WriteResYMMPair<WriteFAdd64Y, [Zn4FPFAdd01], 3, [1], 1>; // Floating point double add/sub (YMM).
+ defm : Zn4WriteResZMMPair<WriteFAdd64Z, [Zn4FPFAdd01], 3, [2], 1>; // Floating point double add/sub (ZMM).
+-defm : Zn4WriteResXMMPair<WriteFCmp, [Zn4FPFMul01], 2, [2], 1>;  // Floating point compare.
++defm : Zn4WriteResXMMPair<WriteFCmp, [Zn4FPFMul01], 2, [1], 1>;  // Floating point compare.
+ defm : Zn4WriteResXMMPair<WriteFCmpX, [Zn4FPFMul01], 2, [1], 1>; // Floating point compare (XMM).
+ defm : Zn4WriteResYMMPair<WriteFCmpY, [Zn4FPFMul01], 2, [1], 1>; // Floating point compare (YMM).
+ defm : Zn4WriteResZMMPair<WriteFCmpZ, [Zn4FPFMul01], 2, [2], 1>; // Floating point compare (ZMM).
+-defm : Zn4WriteResXMMPair<WriteFCmp64, [Zn4FPFMul01], 1, [1], 1>;  // Floating point double compare.
++defm : Zn4WriteResXMMPair<WriteFCmp64, [Zn4FPFMul01], 2, [1], 1>;  // Floating point double compare.
+ defm : Zn4WriteResXMMPair<WriteFCmp64X, [Zn4FPFMul01], 2, [1], 1>; // Floating point double compare (XMM).
+ defm : Zn4WriteResYMMPair<WriteFCmp64Y, [Zn4FPFMul01], 2, [1], 1>; // Floating point double compare (YMM).
+ defm : Zn4WriteResZMMPair<WriteFCmp64Z, [Zn4FPFMul01], 2, [2], 1>; // Floating point double compare (ZMM).
+@@ -946,7 +930,7 @@ defm : Zn4WriteResXMMPair<WriteFRsqrt, [Zn4FPFDiv], 4, [1], 1>;  // Floating poi
  defm : Zn4WriteResXMMPair<WriteFRsqrtX, [Zn4FPFDiv], 4, [1], 1>; // Floating point reciprocal square root estimate (XMM).
  defm : Zn4WriteResYMMPair<WriteFRsqrtY, [Zn4FPFDiv], 4, [1], 1>; // Floating point reciprocal square root estimate (YMM).
  defm : Zn4WriteResZMMPair<WriteFRsqrtZ, [Zn4FPFDiv], 5, [2], 1>; // Floating point reciprocal square root estimate (ZMM).
@@ -168,7 +253,7 @@ index ac4d31d..225d958 100644
  defm : Zn4WriteResXMMPair<WriteFMAX, [Zn4FPFMul01], 4, [1], 1>; // Fused Multiply Add (XMM).
  defm : Zn4WriteResYMMPair<WriteFMAY, [Zn4FPFMul01], 4, [1], 1>; // Fused Multiply Add (YMM).
  defm : Zn4WriteResZMMPair<WriteFMAZ, [Zn4FPFMul01], 4, [2], 1>; // Fused Multiply Add (ZMM).
-@@ -1109,30 +1089,49 @@ def Zn4WriteVecOpMaskKRMov : SchedWriteRes<[Zn4FPOpMask4]> {
+@@ -1109,30 +1093,49 @@ def Zn4WriteVecOpMaskKRMov : SchedWriteRes<[Zn4FPOpMask4]> {
  }
  def : InstRW<[Zn4WriteVecOpMaskKRMov], (instrs KMOVBkr, KMOVDkr, KMOVQkr, KMOVWkr)>;
  
@@ -229,7 +314,50 @@ index ac4d31d..225d958 100644
  
  defm : Zn4WriteResYMMPair<WriteVecALUY, [Zn4FPVAdd0123], 1, [1], 1>; // Vector integer ALU op, no logicals (YMM).
  
-@@ -1598,11 +1597,9 @@ def : InstRW<[Zn4WriteSHIFTrr], (instregex
+@@ -1540,6 +1543,42 @@ def : IsOptimizableRegisterMove<[
+     VMOVUPDYrr, VMOVUPDYrr_REV,
+     VMOVDQAYrr, VMOVDQAYrr_REV,
+     VMOVDQUYrr, VMOVDQUYrr_REV,
++
++    // AVX-512 XMM variants.
++    VMOVAPSZ128rr, VMOVAPSZ128rr_REV,
++    VMOVUPSZ128rr, VMOVUPSZ128rr_REV,
++    VMOVAPDZ128rr, VMOVAPDZ128rr_REV,
++    VMOVUPDZ128rr, VMOVUPDZ128rr_REV,
++    VMOVDQA32Z128rr, VMOVDQA32Z128rr_REV,
++    VMOVDQA64Z128rr, VMOVDQA64Z128rr_REV,
++    VMOVDQU8Z128rr, VMOVDQU8Z128rr_REV,
++    VMOVDQU16Z128rr, VMOVDQU16Z128rr_REV,
++    VMOVDQU32Z128rr, VMOVDQU32Z128rr_REV,
++    VMOVDQU64Z128rr, VMOVDQU64Z128rr_REV,
++
++    // AVX-512 YMM variants.
++    VMOVAPSZ256rr, VMOVAPSZ256rr_REV,
++    VMOVUPSZ256rr, VMOVUPSZ256rr_REV,
++    VMOVAPDZ256rr, VMOVAPDZ256rr_REV,
++    VMOVUPDZ256rr, VMOVUPDZ256rr_REV,
++    VMOVDQA32Z256rr, VMOVDQA32Z256rr_REV,
++    VMOVDQA64Z256rr, VMOVDQA64Z256rr_REV,
++    VMOVDQU8Z256rr, VMOVDQU8Z256rr_REV,
++    VMOVDQU16Z256rr, VMOVDQU16Z256rr_REV,
++    VMOVDQU32Z256rr, VMOVDQU32Z256rr_REV,
++    VMOVDQU64Z256rr, VMOVDQU64Z256rr_REV,
++
++    // AVX-512 ZMM variants.
++    VMOVAPSZrr, VMOVAPSZrr_REV,
++    VMOVUPSZrr, VMOVUPSZrr_REV,
++    VMOVAPDZrr, VMOVAPDZrr_REV,
++    VMOVUPDZrr, VMOVUPDZrr_REV,
++    VMOVDQA32Zrr, VMOVDQA32Zrr_REV,
++    VMOVDQA64Zrr, VMOVDQA64Zrr_REV,
++    VMOVDQU8Zrr, VMOVDQU8Zrr_REV,
++    VMOVDQU16Zrr, VMOVDQU16Zrr_REV,
++    VMOVDQU32Zrr, VMOVDQU32Zrr_REV,
++    VMOVDQU64Zrr, VMOVDQU64Zrr_REV,
+   ], TruePred >
+ ]>;
+ 
+@@ -1598,11 +1637,9 @@ def : InstRW<[Zn4WriteSHIFTrr], (instregex
          "(V?)P(SLL|SRL|SRA)(D|Q|W|DQ)(Y?|Z?|Z128?|Z256?)(rr|rrk|rrkz)",
          "(V?)P(SLL|SRL|SRA)DQYri",
          "(V?)P(SLL|SRL)DQ(Z?|Z256?)ri",
@@ -242,7 +370,16 @@ index ac4d31d..225d958 100644
  	)>;
  
  def Zn4WriteSHIFTri: SchedWriteRes<[Zn4FPFMisc01]> {
-@@ -1952,7 +1949,7 @@ def Zn4WriteVZeroIdiomALUZ : SchedWriteVariant<[
+@@ -1657,8 +1694,6 @@ def Zn4WriteFCmp64: SchedWriteRes<[Zn4FPFMisc01]> {
+   let NumMicroOps = 1;
+ }
+ def : InstRW<[Zn4WriteFCmp64], (instregex
+-        "(V?)CMP(S|P)(S|D)(rr|rri|rr_Int)",
+-        "(V?|VP?)(MAX|MIN|MINC|MAXC)(S|P|U)(S|D|Q)(Z?|Z128?|Z256?)(rr|rri|rrk|rrkz)(_Int?)",
+         "VP(MAX|MIN)(SQ|UQ)(Z|Z128|Z256)(rr|rrk|rrkz)",
+         "(V?)(MAX|MAXC|MIN|MINC)PD(Z|Z128|Z256?)(rr|rrk|rrkz)"
+ 	)>;
+@@ -1952,7 +1987,7 @@ def Zn4WriteVZeroIdiomALUZ : SchedWriteVariant<[
      SchedVar<MCSchedPredicate<ZeroIdiomPredicate>, [Zn4WriteZeroLatency]>,
      SchedVar<NoSchedPred,                          [WriteVecALUZ]>
  ]>;
@@ -333,6 +470,317 @@ index c412a40..4b4630a 100644
  # CHECK-NEXT:  -      -      -      -     1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     mulxq	%rax, %rax, %rax
  
  # CHECK:      Timeline view:
+diff --git a/llvm/test/tools/llvm-mca/X86/Znver3/lea-read-advance.s b/llvm/test/tools/llvm-mca/X86/Znver3/lea-read-advance.s
+new file mode 100644
+index 0000000..677abf0
+--- /dev/null
++++ b/llvm/test/tools/llvm-mca/X86/Znver3/lea-read-advance.s
+@@ -0,0 +1,305 @@
++# NOTE: Assertions have been autogenerated by utils/update_mca_test_checks.py
++# RUN: llvm-mca -mtriple=x86_64-unknown-unknown -mcpu=znver3 -timeline -iterations=2 < %s | FileCheck %s
++
++# A 3-operand LEA reads its index one cycle after its base. Without a
++# displacement, both are read at the same time.
++
++# LLVM-MCA-BEGIN
++leaq 2(%rcx,%rdi), %rcx
++# LLVM-MCA-END
++
++# LLVM-MCA-BEGIN
++leaq 2(%rdi,%rcx), %rcx
++# LLVM-MCA-END
++
++# LLVM-MCA-BEGIN
++leaq (%rcx,%rdi), %rcx
++# LLVM-MCA-END
++
++# LLVM-MCA-BEGIN
++leaq (%rdi,%rcx), %rcx
++# LLVM-MCA-END
++
++# CHECK:      [0] Code Region
++
++# CHECK:      Iterations:        2
++# CHECK-NEXT: Instructions:      2
++# CHECK-NEXT: Total Cycles:      7
++# CHECK-NEXT: Total uOps:        4
++
++# CHECK:      Dispatch Width:    6
++# CHECK-NEXT: uOps Per Cycle:    0.57
++# CHECK-NEXT: IPC:               0.29
++# CHECK-NEXT: Block RThroughput: 0.5
++
++# CHECK:      Instruction Info:
++# CHECK-NEXT: [1]: #uOps
++# CHECK-NEXT: [2]: Latency
++# CHECK-NEXT: [3]: RThroughput
++# CHECK-NEXT: [4]: MayLoad
++# CHECK-NEXT: [5]: MayStore
++# CHECK-NEXT: [6]: HasSideEffects (U)
++
++# CHECK:      [1]    [2]    [3]    [4]    [5]    [6]    Instructions:
++# CHECK-NEXT:  2      2     0.50                        leaq	2(%rcx,%rdi), %rcx
++
++# CHECK:      Resources:
++# CHECK-NEXT: [0]   - Zn3AGU0
++# CHECK-NEXT: [1]   - Zn3AGU1
++# CHECK-NEXT: [2]   - Zn3AGU2
++# CHECK-NEXT: [3]   - Zn3ALU0
++# CHECK-NEXT: [4]   - Zn3ALU1
++# CHECK-NEXT: [5]   - Zn3ALU2
++# CHECK-NEXT: [6]   - Zn3ALU3
++# CHECK-NEXT: [7]   - Zn3BRU1
++# CHECK-NEXT: [8]   - Zn3FP0
++# CHECK-NEXT: [9]   - Zn3FP1
++# CHECK-NEXT: [10]  - Zn3FP2
++# CHECK-NEXT: [11]  - Zn3FP3
++# CHECK-NEXT: [12.0] - Zn3FP45
++# CHECK-NEXT: [12.1] - Zn3FP45
++# CHECK-NEXT: [13]  - Zn3FPSt
++# CHECK-NEXT: [14.0] - Zn3LSU
++# CHECK-NEXT: [14.1] - Zn3LSU
++# CHECK-NEXT: [14.2] - Zn3LSU
++# CHECK-NEXT: [15.0] - Zn3Load
++# CHECK-NEXT: [15.1] - Zn3Load
++# CHECK-NEXT: [15.2] - Zn3Load
++# CHECK-NEXT: [16.0] - Zn3Store
++# CHECK-NEXT: [16.1] - Zn3Store
++
++# CHECK:      Resource pressure per iteration:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
++# CHECK-NEXT:  -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
++
++# CHECK:      Resource pressure by instruction:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
++# CHECK-NEXT:  -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	2(%rcx,%rdi), %rcx
++
++# CHECK:      Timeline view:
++# CHECK-NEXT: Index     0123456
++
++# CHECK:      [0,0]     DeeER..   leaq	2(%rcx,%rdi), %rcx
++# CHECK-NEXT: [1,0]     D==eeER   leaq	2(%rcx,%rdi), %rcx
++
++# CHECK:      Average Wait times (based on the timeline view):
++# CHECK-NEXT: [0]: Executions
++# CHECK-NEXT: [1]: Average time spent waiting in a scheduler's queue
++# CHECK-NEXT: [2]: Average time spent waiting in a scheduler's queue while ready
++# CHECK-NEXT: [3]: Average time elapsed from WB until retire stage
++
++# CHECK:            [0]    [1]    [2]    [3]
++# CHECK-NEXT: 0.     2     2.0    0.5    0.0       leaq	2(%rcx,%rdi), %rcx
++
++# CHECK:      [1] Code Region
++
++# CHECK:      Iterations:        2
++# CHECK-NEXT: Instructions:      2
++# CHECK-NEXT: Total Cycles:      6
++# CHECK-NEXT: Total uOps:        4
++
++# CHECK:      Dispatch Width:    6
++# CHECK-NEXT: uOps Per Cycle:    0.67
++# CHECK-NEXT: IPC:               0.33
++# CHECK-NEXT: Block RThroughput: 0.5
++
++# CHECK:      Instruction Info:
++# CHECK-NEXT: [1]: #uOps
++# CHECK-NEXT: [2]: Latency
++# CHECK-NEXT: [3]: RThroughput
++# CHECK-NEXT: [4]: MayLoad
++# CHECK-NEXT: [5]: MayStore
++# CHECK-NEXT: [6]: HasSideEffects (U)
++
++# CHECK:      [1]    [2]    [3]    [4]    [5]    [6]    Instructions:
++# CHECK-NEXT:  2      2     0.50                        leaq	2(%rdi,%rcx), %rcx
++
++# CHECK:      Resources:
++# CHECK-NEXT: [0]   - Zn3AGU0
++# CHECK-NEXT: [1]   - Zn3AGU1
++# CHECK-NEXT: [2]   - Zn3AGU2
++# CHECK-NEXT: [3]   - Zn3ALU0
++# CHECK-NEXT: [4]   - Zn3ALU1
++# CHECK-NEXT: [5]   - Zn3ALU2
++# CHECK-NEXT: [6]   - Zn3ALU3
++# CHECK-NEXT: [7]   - Zn3BRU1
++# CHECK-NEXT: [8]   - Zn3FP0
++# CHECK-NEXT: [9]   - Zn3FP1
++# CHECK-NEXT: [10]  - Zn3FP2
++# CHECK-NEXT: [11]  - Zn3FP3
++# CHECK-NEXT: [12.0] - Zn3FP45
++# CHECK-NEXT: [12.1] - Zn3FP45
++# CHECK-NEXT: [13]  - Zn3FPSt
++# CHECK-NEXT: [14.0] - Zn3LSU
++# CHECK-NEXT: [14.1] - Zn3LSU
++# CHECK-NEXT: [14.2] - Zn3LSU
++# CHECK-NEXT: [15.0] - Zn3Load
++# CHECK-NEXT: [15.1] - Zn3Load
++# CHECK-NEXT: [15.2] - Zn3Load
++# CHECK-NEXT: [16.0] - Zn3Store
++# CHECK-NEXT: [16.1] - Zn3Store
++
++# CHECK:      Resource pressure per iteration:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
++# CHECK-NEXT:  -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
++
++# CHECK:      Resource pressure by instruction:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
++# CHECK-NEXT:  -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	2(%rdi,%rcx), %rcx
++
++# CHECK:      Timeline view:
++# CHECK-NEXT: Index     012345
++
++# CHECK:      [0,0]     DeeER.   leaq	2(%rdi,%rcx), %rcx
++# CHECK-NEXT: [1,0]     D=eeER   leaq	2(%rdi,%rcx), %rcx
++
++# CHECK:      Average Wait times (based on the timeline view):
++# CHECK-NEXT: [0]: Executions
++# CHECK-NEXT: [1]: Average time spent waiting in a scheduler's queue
++# CHECK-NEXT: [2]: Average time spent waiting in a scheduler's queue while ready
++# CHECK-NEXT: [3]: Average time elapsed from WB until retire stage
++
++# CHECK:            [0]    [1]    [2]    [3]
++# CHECK-NEXT: 0.     2     1.5    0.5    0.0       leaq	2(%rdi,%rcx), %rcx
++
++# CHECK:      [2] Code Region
++
++# CHECK:      Iterations:        2
++# CHECK-NEXT: Instructions:      2
++# CHECK-NEXT: Total Cycles:      5
++# CHECK-NEXT: Total uOps:        2
++
++# CHECK:      Dispatch Width:    6
++# CHECK-NEXT: uOps Per Cycle:    0.40
++# CHECK-NEXT: IPC:               0.40
++# CHECK-NEXT: Block RThroughput: 0.3
++
++# CHECK:      Instruction Info:
++# CHECK-NEXT: [1]: #uOps
++# CHECK-NEXT: [2]: Latency
++# CHECK-NEXT: [3]: RThroughput
++# CHECK-NEXT: [4]: MayLoad
++# CHECK-NEXT: [5]: MayStore
++# CHECK-NEXT: [6]: HasSideEffects (U)
++
++# CHECK:      [1]    [2]    [3]    [4]    [5]    [6]    Instructions:
++# CHECK-NEXT:  1      1     0.33                        leaq	(%rcx,%rdi), %rcx
++
++# CHECK:      Resources:
++# CHECK-NEXT: [0]   - Zn3AGU0
++# CHECK-NEXT: [1]   - Zn3AGU1
++# CHECK-NEXT: [2]   - Zn3AGU2
++# CHECK-NEXT: [3]   - Zn3ALU0
++# CHECK-NEXT: [4]   - Zn3ALU1
++# CHECK-NEXT: [5]   - Zn3ALU2
++# CHECK-NEXT: [6]   - Zn3ALU3
++# CHECK-NEXT: [7]   - Zn3BRU1
++# CHECK-NEXT: [8]   - Zn3FP0
++# CHECK-NEXT: [9]   - Zn3FP1
++# CHECK-NEXT: [10]  - Zn3FP2
++# CHECK-NEXT: [11]  - Zn3FP3
++# CHECK-NEXT: [12.0] - Zn3FP45
++# CHECK-NEXT: [12.1] - Zn3FP45
++# CHECK-NEXT: [13]  - Zn3FPSt
++# CHECK-NEXT: [14.0] - Zn3LSU
++# CHECK-NEXT: [14.1] - Zn3LSU
++# CHECK-NEXT: [14.2] - Zn3LSU
++# CHECK-NEXT: [15.0] - Zn3Load
++# CHECK-NEXT: [15.1] - Zn3Load
++# CHECK-NEXT: [15.2] - Zn3Load
++# CHECK-NEXT: [16.0] - Zn3Store
++# CHECK-NEXT: [16.1] - Zn3Store
++
++# CHECK:      Resource pressure per iteration:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
++# CHECK-NEXT:  -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
++
++# CHECK:      Resource pressure by instruction:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
++# CHECK-NEXT:  -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	(%rcx,%rdi), %rcx
++
++# CHECK:      Timeline view:
++# CHECK-NEXT: Index     01234
++
++# CHECK:      [0,0]     DeER.   leaq	(%rcx,%rdi), %rcx
++# CHECK-NEXT: [1,0]     D=eER   leaq	(%rcx,%rdi), %rcx
++
++# CHECK:      Average Wait times (based on the timeline view):
++# CHECK-NEXT: [0]: Executions
++# CHECK-NEXT: [1]: Average time spent waiting in a scheduler's queue
++# CHECK-NEXT: [2]: Average time spent waiting in a scheduler's queue while ready
++# CHECK-NEXT: [3]: Average time elapsed from WB until retire stage
++
++# CHECK:            [0]    [1]    [2]    [3]
++# CHECK-NEXT: 0.     2     1.5    0.5    0.0       leaq	(%rcx,%rdi), %rcx
++
++# CHECK:      [3] Code Region
++
++# CHECK:      Iterations:        2
++# CHECK-NEXT: Instructions:      2
++# CHECK-NEXT: Total Cycles:      5
++# CHECK-NEXT: Total uOps:        2
++
++# CHECK:      Dispatch Width:    6
++# CHECK-NEXT: uOps Per Cycle:    0.40
++# CHECK-NEXT: IPC:               0.40
++# CHECK-NEXT: Block RThroughput: 0.3
++
++# CHECK:      Instruction Info:
++# CHECK-NEXT: [1]: #uOps
++# CHECK-NEXT: [2]: Latency
++# CHECK-NEXT: [3]: RThroughput
++# CHECK-NEXT: [4]: MayLoad
++# CHECK-NEXT: [5]: MayStore
++# CHECK-NEXT: [6]: HasSideEffects (U)
++
++# CHECK:      [1]    [2]    [3]    [4]    [5]    [6]    Instructions:
++# CHECK-NEXT:  1      1     0.33                        leaq	(%rdi,%rcx), %rcx
++
++# CHECK:      Resources:
++# CHECK-NEXT: [0]   - Zn3AGU0
++# CHECK-NEXT: [1]   - Zn3AGU1
++# CHECK-NEXT: [2]   - Zn3AGU2
++# CHECK-NEXT: [3]   - Zn3ALU0
++# CHECK-NEXT: [4]   - Zn3ALU1
++# CHECK-NEXT: [5]   - Zn3ALU2
++# CHECK-NEXT: [6]   - Zn3ALU3
++# CHECK-NEXT: [7]   - Zn3BRU1
++# CHECK-NEXT: [8]   - Zn3FP0
++# CHECK-NEXT: [9]   - Zn3FP1
++# CHECK-NEXT: [10]  - Zn3FP2
++# CHECK-NEXT: [11]  - Zn3FP3
++# CHECK-NEXT: [12.0] - Zn3FP45
++# CHECK-NEXT: [12.1] - Zn3FP45
++# CHECK-NEXT: [13]  - Zn3FPSt
++# CHECK-NEXT: [14.0] - Zn3LSU
++# CHECK-NEXT: [14.1] - Zn3LSU
++# CHECK-NEXT: [14.2] - Zn3LSU
++# CHECK-NEXT: [15.0] - Zn3Load
++# CHECK-NEXT: [15.1] - Zn3Load
++# CHECK-NEXT: [15.2] - Zn3Load
++# CHECK-NEXT: [16.0] - Zn3Store
++# CHECK-NEXT: [16.1] - Zn3Store
++
++# CHECK:      Resource pressure per iteration:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
++# CHECK-NEXT:  -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
++
++# CHECK:      Resource pressure by instruction:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
++# CHECK-NEXT:  -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	(%rdi,%rcx), %rcx
++
++# CHECK:      Timeline view:
++# CHECK-NEXT: Index     01234
++
++# CHECK:      [0,0]     DeER.   leaq	(%rdi,%rcx), %rcx
++# CHECK-NEXT: [1,0]     D=eER   leaq	(%rdi,%rcx), %rcx
++
++# CHECK:      Average Wait times (based on the timeline view):
++# CHECK-NEXT: [0]: Executions
++# CHECK-NEXT: [1]: Average time spent waiting in a scheduler's queue
++# CHECK-NEXT: [2]: Average time spent waiting in a scheduler's queue while ready
++# CHECK-NEXT: [3]: Average time elapsed from WB until retire stage
++
++# CHECK:            [0]    [1]    [2]    [3]
++# CHECK-NEXT: 0.     2     1.5    0.5    0.0       leaq	(%rdi,%rcx), %rcx
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver3/resources-adx.s b/llvm/test/tools/llvm-mca/X86/Znver3/resources-adx.s
 index 9c5a19b..c0303c4 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver3/resources-adx.s
@@ -386,7 +834,7 @@ index 9c5a19b..c0303c4 100644
 +# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     adoxq	%rbx, %rcx
 +# CHECK-NEXT: 0.33   0.33   0.33   0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     adoxq	(%rbx), %rcx
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver3/resources-lea.s b/llvm/test/tools/llvm-mca/X86/Znver3/resources-lea.s
-index 0257202..f057093 100644
+index 0257202..33f23d3 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver3/resources-lea.s
 +++ b/llvm/test/tools/llvm-mca/X86/Znver3/resources-lea.s
 @@ -170,11 +170,11 @@ lea 1024(%rax, %rbx, 2), %rcx
@@ -421,7 +869,7 @@ index 0257202..f057093 100644
  # CHECK-NEXT:  2      2     1.00                        leaw	-16, %cx
  # CHECK-NEXT:  1      1     0.33                        leal	-16, %ecx
  # CHECK-NEXT:  1      1     0.33                        leaq	-16, %rcx
-@@ -215,11 +215,11 @@ lea 1024(%rax, %rbx, 2), %rcx
+@@ -215,29 +215,29 @@ lea 1024(%rax, %rbx, 2), %rcx
  # CHECK-NEXT:  1      1     0.33                        leal	-16(,%rbx), %ecx
  # CHECK-NEXT:  1      1     0.33                        leaq	-16(,%rbx), %rcx
  # CHECK-NEXT:  2      2     1.00                        leaw	-16(,%ebx,2), %cx
@@ -435,9 +883,39 @@ index 0257202..f057093 100644
 +# CHECK-NEXT:  1      1     0.33                        leal	-16(,%rbx,2), %ecx
 +# CHECK-NEXT:  1      1     0.33                        leaq	-16(,%rbx,2), %rcx
  # CHECK-NEXT:  2      2     1.00                        leaw	-16(%eax,%ebx), %cx
- # CHECK-NEXT:  2      2     0.25                        leal	-16(%eax,%ebx), %ecx
- # CHECK-NEXT:  2      2     0.25                        leaq	-16(%eax,%ebx), %rcx
-@@ -260,11 +260,11 @@ lea 1024(%rax, %rbx, 2), %rcx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%eax,%ebx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%eax,%ebx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%eax,%ebx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%eax,%ebx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	-16(%rax,%rbx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%rax,%rbx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%rax,%rbx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%rax,%rbx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%rax,%rbx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	-16(%eax,%ebx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%eax,%ebx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%eax,%ebx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%eax,%ebx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%eax,%ebx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	-16(%rax,%rbx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%rax,%rbx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%rax,%rbx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%rax,%rbx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%rax,%rbx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	-16(%eax,%ebx,2), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%eax,%ebx,2), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%eax,%ebx,2), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%eax,%ebx,2), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%eax,%ebx,2), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	-16(%rax,%rbx,2), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%rax,%rbx,2), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%rax,%rbx,2), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%rax,%rbx,2), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%rax,%rbx,2), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024, %cx
+ # CHECK-NEXT:  1      1     0.33                        leal	1024, %ecx
+ # CHECK-NEXT:  1      1     0.33                        leaq	1024, %rcx
+@@ -260,29 +260,29 @@ lea 1024(%rax, %rbx, 2), %rcx
  # CHECK-NEXT:  1      1     0.33                        leal	1024(,%rbx), %ecx
  # CHECK-NEXT:  1      1     0.33                        leaq	1024(,%rbx), %rcx
  # CHECK-NEXT:  2      2     1.00                        leaw	1024(,%ebx,2), %cx
@@ -451,14 +929,44 @@ index 0257202..f057093 100644
 +# CHECK-NEXT:  1      1     0.33                        leal	1024(,%rbx,2), %ecx
 +# CHECK-NEXT:  1      1     0.33                        leaq	1024(,%rbx,2), %rcx
  # CHECK-NEXT:  2      2     1.00                        leaw	1024(%eax,%ebx), %cx
- # CHECK-NEXT:  2      2     0.25                        leal	1024(%eax,%ebx), %ecx
- # CHECK-NEXT:  2      2     0.25                        leaq	1024(%eax,%ebx), %rcx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%eax,%ebx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%eax,%ebx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%eax,%ebx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%eax,%ebx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024(%rax,%rbx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%rax,%rbx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%rax,%rbx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%rax,%rbx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%rax,%rbx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024(%eax,%ebx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%eax,%ebx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%eax,%ebx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%eax,%ebx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%eax,%ebx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024(%rax,%rbx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%rax,%rbx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%rax,%rbx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%rax,%rbx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%rax,%rbx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024(%eax,%ebx,2), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%eax,%ebx,2), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%eax,%ebx,2), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%eax,%ebx,2), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%eax,%ebx,2), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024(%rax,%rbx,2), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%rax,%rbx,2), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%rax,%rbx,2), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%rax,%rbx,2), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%rax,%rbx,2), %rcx
+ 
+ # CHECK:      Resources:
+ # CHECK-NEXT: [0]   - Zn3AGU0
 @@ -311,7 +311,7 @@ lea 1024(%rax, %rbx, 2), %rcx
  
  # CHECK:      Resource pressure per iteration:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
 -# CHECK-NEXT: 16.67  16.67  16.67  55.00  55.00  55.00  55.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
-+# CHECK-NEXT: 22.00  22.00  22.00  51.00  51.00  51.00  51.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
++# CHECK-NEXT: 22.00  22.00  22.00  57.00  57.00  57.00  57.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
  
  # CHECK:      Resource pressure by instruction:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
@@ -494,7 +1002,7 @@ index 0257202..f057093 100644
  # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16, %cx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16, %ecx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16, %rcx
-@@ -382,11 +382,11 @@ lea 1024(%rax, %rbx, 2), %rcx
+@@ -382,29 +382,29 @@ lea 1024(%rax, %rbx, 2), %rcx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(,%rbx), %ecx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(,%rbx), %rcx
  # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(,%ebx,2), %cx
@@ -508,9 +1016,39 @@ index 0257202..f057093 100644
 +# CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(,%rbx,2), %ecx
 +# CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(,%rbx,2), %rcx
  # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%eax,%ebx), %cx
- # CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx), %ecx
- # CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx), %rcx
-@@ -427,11 +427,11 @@ lea 1024(%rax, %rbx, 2), %rcx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%rax,%rbx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%eax,%ebx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%rax,%rbx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%eax,%ebx,2), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx,2), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx,2), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx,2), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx,2), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%rax,%rbx,2), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx,2), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx,2), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx,2), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx,2), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024, %cx
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024, %ecx
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024, %rcx
+@@ -427,26 +427,26 @@ lea 1024(%rax, %rbx, 2), %rcx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(,%rbx), %ecx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(,%rbx), %rcx
  # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(,%ebx,2), %cx
@@ -524,8 +1062,35 @@ index 0257202..f057093 100644
 +# CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(,%rbx,2), %ecx
 +# CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(,%rbx,2), %rcx
  # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%eax,%ebx), %cx
- # CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx), %ecx
- # CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx), %rcx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%rax,%rbx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%eax,%ebx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%rax,%rbx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%eax,%ebx,2), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx,2), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx,2), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx,2), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx,2), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%rax,%rbx,2), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx,2), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx,2), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx,2), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx,2), %rcx
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver3/resources-x86_64.s b/llvm/test/tools/llvm-mca/X86/Znver3/resources-x86_64.s
 index 0f12f1f..816cff0 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver3/resources-x86_64.s
@@ -1135,6 +1700,317 @@ index 0f12f1f..816cff0 100644
  # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     scasb	%es:(%rdi), %al
  # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     scasw	%es:(%rdi), %ax
  # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     scasl	%es:(%rdi), %eax
+diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/lea-read-advance.s b/llvm/test/tools/llvm-mca/X86/Znver4/lea-read-advance.s
+new file mode 100644
+index 0000000..2262054
+--- /dev/null
++++ b/llvm/test/tools/llvm-mca/X86/Znver4/lea-read-advance.s
+@@ -0,0 +1,305 @@
++# NOTE: Assertions have been autogenerated by utils/update_mca_test_checks.py
++# RUN: llvm-mca -mtriple=x86_64-unknown-unknown -mcpu=znver4 -timeline -iterations=2 < %s | FileCheck %s
++
++# A 3-operand LEA reads its index one cycle after its base. Without a
++# displacement, both are read at the same time.
++
++# LLVM-MCA-BEGIN
++leaq 2(%rcx,%rdi), %rcx
++# LLVM-MCA-END
++
++# LLVM-MCA-BEGIN
++leaq 2(%rdi,%rcx), %rcx
++# LLVM-MCA-END
++
++# LLVM-MCA-BEGIN
++leaq (%rcx,%rdi), %rcx
++# LLVM-MCA-END
++
++# LLVM-MCA-BEGIN
++leaq (%rdi,%rcx), %rcx
++# LLVM-MCA-END
++
++# CHECK:      [0] Code Region
++
++# CHECK:      Iterations:        2
++# CHECK-NEXT: Instructions:      2
++# CHECK-NEXT: Total Cycles:      7
++# CHECK-NEXT: Total uOps:        4
++
++# CHECK:      Dispatch Width:    6
++# CHECK-NEXT: uOps Per Cycle:    0.57
++# CHECK-NEXT: IPC:               0.29
++# CHECK-NEXT: Block RThroughput: 0.5
++
++# CHECK:      Instruction Info:
++# CHECK-NEXT: [1]: #uOps
++# CHECK-NEXT: [2]: Latency
++# CHECK-NEXT: [3]: RThroughput
++# CHECK-NEXT: [4]: MayLoad
++# CHECK-NEXT: [5]: MayStore
++# CHECK-NEXT: [6]: HasSideEffects (U)
++
++# CHECK:      [1]    [2]    [3]    [4]    [5]    [6]    Instructions:
++# CHECK-NEXT:  2      2     0.50                        leaq	2(%rcx,%rdi), %rcx
++
++# CHECK:      Resources:
++# CHECK-NEXT: [0]   - Zn4AGU0
++# CHECK-NEXT: [1]   - Zn4AGU1
++# CHECK-NEXT: [2]   - Zn4AGU2
++# CHECK-NEXT: [3]   - Zn4ALU0
++# CHECK-NEXT: [4]   - Zn4ALU1
++# CHECK-NEXT: [5]   - Zn4ALU2
++# CHECK-NEXT: [6]   - Zn4ALU3
++# CHECK-NEXT: [7]   - Zn4BRU1
++# CHECK-NEXT: [8]   - Zn4FP0
++# CHECK-NEXT: [9]   - Zn4FP1
++# CHECK-NEXT: [10]  - Zn4FP2
++# CHECK-NEXT: [11]  - Zn4FP3
++# CHECK-NEXT: [12.0] - Zn4FP45
++# CHECK-NEXT: [12.1] - Zn4FP45
++# CHECK-NEXT: [13]  - Zn4FPSt
++# CHECK-NEXT: [14.0] - Zn4LSU
++# CHECK-NEXT: [14.1] - Zn4LSU
++# CHECK-NEXT: [14.2] - Zn4LSU
++# CHECK-NEXT: [15.0] - Zn4Load
++# CHECK-NEXT: [15.1] - Zn4Load
++# CHECK-NEXT: [15.2] - Zn4Load
++# CHECK-NEXT: [16.0] - Zn4Store
++# CHECK-NEXT: [16.1] - Zn4Store
++
++# CHECK:      Resource pressure per iteration:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
++# CHECK-NEXT:  -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
++
++# CHECK:      Resource pressure by instruction:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
++# CHECK-NEXT:  -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	2(%rcx,%rdi), %rcx
++
++# CHECK:      Timeline view:
++# CHECK-NEXT: Index     0123456
++
++# CHECK:      [0,0]     DeeER..   leaq	2(%rcx,%rdi), %rcx
++# CHECK-NEXT: [1,0]     D==eeER   leaq	2(%rcx,%rdi), %rcx
++
++# CHECK:      Average Wait times (based on the timeline view):
++# CHECK-NEXT: [0]: Executions
++# CHECK-NEXT: [1]: Average time spent waiting in a scheduler's queue
++# CHECK-NEXT: [2]: Average time spent waiting in a scheduler's queue while ready
++# CHECK-NEXT: [3]: Average time elapsed from WB until retire stage
++
++# CHECK:            [0]    [1]    [2]    [3]
++# CHECK-NEXT: 0.     2     2.0    0.5    0.0       leaq	2(%rcx,%rdi), %rcx
++
++# CHECK:      [1] Code Region
++
++# CHECK:      Iterations:        2
++# CHECK-NEXT: Instructions:      2
++# CHECK-NEXT: Total Cycles:      6
++# CHECK-NEXT: Total uOps:        4
++
++# CHECK:      Dispatch Width:    6
++# CHECK-NEXT: uOps Per Cycle:    0.67
++# CHECK-NEXT: IPC:               0.33
++# CHECK-NEXT: Block RThroughput: 0.5
++
++# CHECK:      Instruction Info:
++# CHECK-NEXT: [1]: #uOps
++# CHECK-NEXT: [2]: Latency
++# CHECK-NEXT: [3]: RThroughput
++# CHECK-NEXT: [4]: MayLoad
++# CHECK-NEXT: [5]: MayStore
++# CHECK-NEXT: [6]: HasSideEffects (U)
++
++# CHECK:      [1]    [2]    [3]    [4]    [5]    [6]    Instructions:
++# CHECK-NEXT:  2      2     0.50                        leaq	2(%rdi,%rcx), %rcx
++
++# CHECK:      Resources:
++# CHECK-NEXT: [0]   - Zn4AGU0
++# CHECK-NEXT: [1]   - Zn4AGU1
++# CHECK-NEXT: [2]   - Zn4AGU2
++# CHECK-NEXT: [3]   - Zn4ALU0
++# CHECK-NEXT: [4]   - Zn4ALU1
++# CHECK-NEXT: [5]   - Zn4ALU2
++# CHECK-NEXT: [6]   - Zn4ALU3
++# CHECK-NEXT: [7]   - Zn4BRU1
++# CHECK-NEXT: [8]   - Zn4FP0
++# CHECK-NEXT: [9]   - Zn4FP1
++# CHECK-NEXT: [10]  - Zn4FP2
++# CHECK-NEXT: [11]  - Zn4FP3
++# CHECK-NEXT: [12.0] - Zn4FP45
++# CHECK-NEXT: [12.1] - Zn4FP45
++# CHECK-NEXT: [13]  - Zn4FPSt
++# CHECK-NEXT: [14.0] - Zn4LSU
++# CHECK-NEXT: [14.1] - Zn4LSU
++# CHECK-NEXT: [14.2] - Zn4LSU
++# CHECK-NEXT: [15.0] - Zn4Load
++# CHECK-NEXT: [15.1] - Zn4Load
++# CHECK-NEXT: [15.2] - Zn4Load
++# CHECK-NEXT: [16.0] - Zn4Store
++# CHECK-NEXT: [16.1] - Zn4Store
++
++# CHECK:      Resource pressure per iteration:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
++# CHECK-NEXT:  -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
++
++# CHECK:      Resource pressure by instruction:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
++# CHECK-NEXT:  -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	2(%rdi,%rcx), %rcx
++
++# CHECK:      Timeline view:
++# CHECK-NEXT: Index     012345
++
++# CHECK:      [0,0]     DeeER.   leaq	2(%rdi,%rcx), %rcx
++# CHECK-NEXT: [1,0]     D=eeER   leaq	2(%rdi,%rcx), %rcx
++
++# CHECK:      Average Wait times (based on the timeline view):
++# CHECK-NEXT: [0]: Executions
++# CHECK-NEXT: [1]: Average time spent waiting in a scheduler's queue
++# CHECK-NEXT: [2]: Average time spent waiting in a scheduler's queue while ready
++# CHECK-NEXT: [3]: Average time elapsed from WB until retire stage
++
++# CHECK:            [0]    [1]    [2]    [3]
++# CHECK-NEXT: 0.     2     1.5    0.5    0.0       leaq	2(%rdi,%rcx), %rcx
++
++# CHECK:      [2] Code Region
++
++# CHECK:      Iterations:        2
++# CHECK-NEXT: Instructions:      2
++# CHECK-NEXT: Total Cycles:      5
++# CHECK-NEXT: Total uOps:        2
++
++# CHECK:      Dispatch Width:    6
++# CHECK-NEXT: uOps Per Cycle:    0.40
++# CHECK-NEXT: IPC:               0.40
++# CHECK-NEXT: Block RThroughput: 0.3
++
++# CHECK:      Instruction Info:
++# CHECK-NEXT: [1]: #uOps
++# CHECK-NEXT: [2]: Latency
++# CHECK-NEXT: [3]: RThroughput
++# CHECK-NEXT: [4]: MayLoad
++# CHECK-NEXT: [5]: MayStore
++# CHECK-NEXT: [6]: HasSideEffects (U)
++
++# CHECK:      [1]    [2]    [3]    [4]    [5]    [6]    Instructions:
++# CHECK-NEXT:  1      1     0.33                        leaq	(%rcx,%rdi), %rcx
++
++# CHECK:      Resources:
++# CHECK-NEXT: [0]   - Zn4AGU0
++# CHECK-NEXT: [1]   - Zn4AGU1
++# CHECK-NEXT: [2]   - Zn4AGU2
++# CHECK-NEXT: [3]   - Zn4ALU0
++# CHECK-NEXT: [4]   - Zn4ALU1
++# CHECK-NEXT: [5]   - Zn4ALU2
++# CHECK-NEXT: [6]   - Zn4ALU3
++# CHECK-NEXT: [7]   - Zn4BRU1
++# CHECK-NEXT: [8]   - Zn4FP0
++# CHECK-NEXT: [9]   - Zn4FP1
++# CHECK-NEXT: [10]  - Zn4FP2
++# CHECK-NEXT: [11]  - Zn4FP3
++# CHECK-NEXT: [12.0] - Zn4FP45
++# CHECK-NEXT: [12.1] - Zn4FP45
++# CHECK-NEXT: [13]  - Zn4FPSt
++# CHECK-NEXT: [14.0] - Zn4LSU
++# CHECK-NEXT: [14.1] - Zn4LSU
++# CHECK-NEXT: [14.2] - Zn4LSU
++# CHECK-NEXT: [15.0] - Zn4Load
++# CHECK-NEXT: [15.1] - Zn4Load
++# CHECK-NEXT: [15.2] - Zn4Load
++# CHECK-NEXT: [16.0] - Zn4Store
++# CHECK-NEXT: [16.1] - Zn4Store
++
++# CHECK:      Resource pressure per iteration:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
++# CHECK-NEXT:  -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
++
++# CHECK:      Resource pressure by instruction:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
++# CHECK-NEXT:  -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	(%rcx,%rdi), %rcx
++
++# CHECK:      Timeline view:
++# CHECK-NEXT: Index     01234
++
++# CHECK:      [0,0]     DeER.   leaq	(%rcx,%rdi), %rcx
++# CHECK-NEXT: [1,0]     D=eER   leaq	(%rcx,%rdi), %rcx
++
++# CHECK:      Average Wait times (based on the timeline view):
++# CHECK-NEXT: [0]: Executions
++# CHECK-NEXT: [1]: Average time spent waiting in a scheduler's queue
++# CHECK-NEXT: [2]: Average time spent waiting in a scheduler's queue while ready
++# CHECK-NEXT: [3]: Average time elapsed from WB until retire stage
++
++# CHECK:            [0]    [1]    [2]    [3]
++# CHECK-NEXT: 0.     2     1.5    0.5    0.0       leaq	(%rcx,%rdi), %rcx
++
++# CHECK:      [3] Code Region
++
++# CHECK:      Iterations:        2
++# CHECK-NEXT: Instructions:      2
++# CHECK-NEXT: Total Cycles:      5
++# CHECK-NEXT: Total uOps:        2
++
++# CHECK:      Dispatch Width:    6
++# CHECK-NEXT: uOps Per Cycle:    0.40
++# CHECK-NEXT: IPC:               0.40
++# CHECK-NEXT: Block RThroughput: 0.3
++
++# CHECK:      Instruction Info:
++# CHECK-NEXT: [1]: #uOps
++# CHECK-NEXT: [2]: Latency
++# CHECK-NEXT: [3]: RThroughput
++# CHECK-NEXT: [4]: MayLoad
++# CHECK-NEXT: [5]: MayStore
++# CHECK-NEXT: [6]: HasSideEffects (U)
++
++# CHECK:      [1]    [2]    [3]    [4]    [5]    [6]    Instructions:
++# CHECK-NEXT:  1      1     0.33                        leaq	(%rdi,%rcx), %rcx
++
++# CHECK:      Resources:
++# CHECK-NEXT: [0]   - Zn4AGU0
++# CHECK-NEXT: [1]   - Zn4AGU1
++# CHECK-NEXT: [2]   - Zn4AGU2
++# CHECK-NEXT: [3]   - Zn4ALU0
++# CHECK-NEXT: [4]   - Zn4ALU1
++# CHECK-NEXT: [5]   - Zn4ALU2
++# CHECK-NEXT: [6]   - Zn4ALU3
++# CHECK-NEXT: [7]   - Zn4BRU1
++# CHECK-NEXT: [8]   - Zn4FP0
++# CHECK-NEXT: [9]   - Zn4FP1
++# CHECK-NEXT: [10]  - Zn4FP2
++# CHECK-NEXT: [11]  - Zn4FP3
++# CHECK-NEXT: [12.0] - Zn4FP45
++# CHECK-NEXT: [12.1] - Zn4FP45
++# CHECK-NEXT: [13]  - Zn4FPSt
++# CHECK-NEXT: [14.0] - Zn4LSU
++# CHECK-NEXT: [14.1] - Zn4LSU
++# CHECK-NEXT: [14.2] - Zn4LSU
++# CHECK-NEXT: [15.0] - Zn4Load
++# CHECK-NEXT: [15.1] - Zn4Load
++# CHECK-NEXT: [15.2] - Zn4Load
++# CHECK-NEXT: [16.0] - Zn4Store
++# CHECK-NEXT: [16.1] - Zn4Store
++
++# CHECK:      Resource pressure per iteration:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
++# CHECK-NEXT:  -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
++
++# CHECK:      Resource pressure by instruction:
++# CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
++# CHECK-NEXT:  -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	(%rdi,%rcx), %rcx
++
++# CHECK:      Timeline view:
++# CHECK-NEXT: Index     01234
++
++# CHECK:      [0,0]     DeER.   leaq	(%rdi,%rcx), %rcx
++# CHECK-NEXT: [1,0]     D=eER   leaq	(%rdi,%rcx), %rcx
++
++# CHECK:      Average Wait times (based on the timeline view):
++# CHECK-NEXT: [0]: Executions
++# CHECK-NEXT: [1]: Average time spent waiting in a scheduler's queue
++# CHECK-NEXT: [2]: Average time spent waiting in a scheduler's queue while ready
++# CHECK-NEXT: [3]: Average time elapsed from WB until retire stage
++
++# CHECK:            [0]    [1]    [2]    [3]
++# CHECK-NEXT: 0.     2     1.5    0.5    0.0       leaq	(%rdi,%rcx), %rcx
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-adx.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-adx.s
 index fdc3662..9c2d42c 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-adx.s
@@ -1187,6 +2063,126 @@ index fdc3662..9c2d42c 100644
 +# CHECK-NEXT: 0.33   0.33   0.33   0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     adoxl	(%rbx), %ecx
 +# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     adoxq	%rbx, %rcx
 +# CHECK-NEXT: 0.33   0.33   0.33   0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     adoxq	(%rbx), %rcx
+diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx1.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx1.s
+index d1df304..8ff6297 100644
+--- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx1.s
++++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx1.s
+@@ -1098,18 +1098,18 @@ vzeroupper
+ # CHECK-NEXT:  1      8     0.50    *                   vbroadcastsd	(%rax), %ymm2
+ # CHECK-NEXT:  1      8     0.50    *                   vbroadcastss	(%rax), %xmm2
+ # CHECK-NEXT:  1      8     0.50    *                   vbroadcastss	(%rax), %ymm2
+-# CHECK-NEXT:  1      2     1.00                        vcmpeqpd	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  1      2     0.50                        vcmpeqpd	%xmm0, %xmm1, %xmm2
+ # CHECK-NEXT:  1      9     0.50    *                   vcmpeqpd	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  1      2     0.50                        vcmpeqpd	%ymm0, %ymm1, %ymm2
+ # CHECK-NEXT:  1      9     0.50    *                   vcmpeqpd	(%rax), %ymm1, %ymm2
+-# CHECK-NEXT:  1      2     1.00                        vcmpeqps	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  1      2     0.50                        vcmpeqps	%xmm0, %xmm1, %xmm2
+ # CHECK-NEXT:  1      9     0.50    *                   vcmpeqps	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  1      2     0.50                        vcmpeqps	%ymm0, %ymm1, %ymm2
+ # CHECK-NEXT:  1      9     0.50    *                   vcmpeqps	(%rax), %ymm1, %ymm2
+-# CHECK-NEXT:  1      2     1.00                        vcmpeqsd	%xmm0, %xmm1, %xmm2
+-# CHECK-NEXT:  1      8     0.50    *                   vcmpeqsd	(%rax), %xmm1, %xmm2
+-# CHECK-NEXT:  1      2     1.00                        vcmpeqss	%xmm0, %xmm1, %xmm2
+-# CHECK-NEXT:  1      9     1.00    *                   vcmpeqss	(%rax), %xmm1, %xmm2
++# CHECK-NEXT:  1      2     0.50                        vcmpeqsd	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   vcmpeqsd	(%rax), %xmm1, %xmm2
++# CHECK-NEXT:  1      2     0.50                        vcmpeqss	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   vcmpeqss	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  2      4     1.00                        vcomisd	%xmm0, %xmm1
+ # CHECK-NEXT:  2      11    1.00    *                   vcomisd	(%rax), %xmm1
+ # CHECK-NEXT:  2      4     1.00                        vcomiss	%xmm0, %xmm1
+@@ -1236,10 +1236,10 @@ vzeroupper
+ # CHECK-NEXT:  1      9     0.50    *                   vmaxps	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  1      2     0.50                        vmaxps	%ymm0, %ymm1, %ymm2
+ # CHECK-NEXT:  1      9     0.50    *                   vmaxps	(%rax), %ymm1, %ymm2
+-# CHECK-NEXT:  1      2     1.00                        vmaxsd	%xmm0, %xmm1, %xmm2
+-# CHECK-NEXT:  1      8     0.50    *                   vmaxsd	(%rax), %xmm1, %xmm2
+-# CHECK-NEXT:  1      2     1.00                        vmaxss	%xmm0, %xmm1, %xmm2
+-# CHECK-NEXT:  1      9     1.00    *                   vmaxss	(%rax), %xmm1, %xmm2
++# CHECK-NEXT:  1      2     0.50                        vmaxsd	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   vmaxsd	(%rax), %xmm1, %xmm2
++# CHECK-NEXT:  1      2     0.50                        vmaxss	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   vmaxss	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  1      2     0.50                        vminpd	%xmm0, %xmm1, %xmm2
+ # CHECK-NEXT:  1      9     0.50    *                   vminpd	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  1      2     0.50                        vminpd	%ymm0, %ymm1, %ymm2
+@@ -1248,10 +1248,10 @@ vzeroupper
+ # CHECK-NEXT:  1      9     0.50    *                   vminps	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  1      2     0.50                        vminps	%ymm0, %ymm1, %ymm2
+ # CHECK-NEXT:  1      9     0.50    *                   vminps	(%rax), %ymm1, %ymm2
+-# CHECK-NEXT:  1      2     1.00                        vminsd	%xmm0, %xmm1, %xmm2
+-# CHECK-NEXT:  1      8     0.50    *                   vminsd	(%rax), %xmm1, %xmm2
+-# CHECK-NEXT:  1      2     1.00                        vminss	%xmm0, %xmm1, %xmm2
+-# CHECK-NEXT:  1      9     1.00    *                   vminss	(%rax), %xmm1, %xmm2
++# CHECK-NEXT:  1      2     0.50                        vminsd	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   vminsd	(%rax), %xmm1, %xmm2
++# CHECK-NEXT:  1      2     0.50                        vminss	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   vminss	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  1      0     0.17                        vmovapd	%xmm0, %xmm2
+ # CHECK-NEXT:  1      1     1.00           *            vmovapd	%xmm0, (%rax)
+ # CHECK-NEXT:  1      8     0.50    *                   vmovapd	(%rax), %xmm2
+@@ -1749,7 +1749,7 @@ vzeroupper
+ 
+ # CHECK:      Resource pressure per iteration:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
+-# CHECK-NEXT: 1.33   1.33   1.33   16.50  16.50  16.50  16.50   -     204.25 392.58 268.08 158.08 208.50 208.50 65.00  119.67 119.67 119.67 107.00 107.00 107.00 19.00  19.00
++# CHECK-NEXT: 1.33   1.33   1.33   16.50  16.50  16.50  16.50   -     198.75 387.08 268.08 158.08 208.50 208.50 65.00  119.67 119.67 119.67 107.00 107.00 107.00 19.00  19.00
+ 
+ # CHECK:      Resource pressure by instruction:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
+@@ -1821,18 +1821,18 @@ vzeroupper
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vbroadcastsd	(%rax), %ymm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vbroadcastss	(%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vbroadcastss	(%rax), %ymm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqpd	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqpd	%xmm0, %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqpd	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqpd	%ymm0, %ymm1, %ymm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqpd	(%rax), %ymm1, %ymm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqps	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqps	%xmm0, %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqps	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqps	%ymm0, %ymm1, %ymm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqps	(%rax), %ymm1, %ymm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqsd	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqsd	%xmm0, %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqsd	(%rax), %xmm1, %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqss	%xmm0, %xmm1, %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqss	(%rax), %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqss	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqss	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcomisd	%xmm0, %xmm1
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcomisd	(%rax), %xmm1
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcomiss	%xmm0, %xmm1
+@@ -1959,10 +1959,10 @@ vzeroupper
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vmaxps	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vmaxps	%ymm0, %ymm1, %ymm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vmaxps	(%rax), %ymm1, %ymm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vmaxsd	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vmaxsd	%xmm0, %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vmaxsd	(%rax), %xmm1, %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vmaxss	%xmm0, %xmm1, %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vmaxss	(%rax), %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vmaxss	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vmaxss	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vminpd	%xmm0, %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vminpd	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vminpd	%ymm0, %ymm1, %ymm2
+@@ -1971,10 +1971,10 @@ vzeroupper
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vminps	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vminps	%ymm0, %ymm1, %ymm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vminps	(%rax), %ymm1, %ymm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vminsd	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vminsd	%xmm0, %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vminsd	(%rax), %xmm1, %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vminss	%xmm0, %xmm1, %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vminss	(%rax), %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vminss	%xmm0, %xmm1, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vminss	(%rax), %xmm1, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vmovapd	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -     0.50   0.50   1.00   0.33   0.33   0.33    -      -      -     0.50   0.50   vmovapd	%xmm0, (%rax)
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vmovapd	(%rax), %xmm2
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx2.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx2.s
 index 6c8fac4..119aaa1 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx2.s
@@ -1219,7 +2215,7 @@ index 6c8fac4..119aaa1 100644
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -     vpshufd	$1, %ymm0, %ymm2
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpshufd	$1, (%rax), %ymm2
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512.s
-index 14b8e5f..26eff09 100644
+index 14b8e5f..d7753ff 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512.s
 +++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512.s
 @@ -1207,24 +1207,24 @@ vunpcklps         (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
@@ -1265,6 +2261,29 @@ index 14b8e5f..26eff09 100644
  # CHECK-NEXT:  1      8     0.50    *                   vbroadcastf32x4	(%rax), %zmm19
  # CHECK-NEXT:  1      8     0.50    *                   vbroadcastf32x4	(%rax), %zmm19 {%k1}
  # CHECK-NEXT:  1      8     0.50    *                   vbroadcastf32x4	(%rax), %zmm19 {%k1} {z}
+@@ -1261,14 +1261,14 @@ vunpcklps         (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
+ # CHECK-NEXT:  1      2     1.00                        vcmpeqps	%zmm0, %zmm1, %k2 {%k3}
+ # CHECK-NEXT:  1      9     1.00    *                   vcmpeqps	(%rax), %zmm1, %k2 {%k3}
+ # CHECK-NEXT:  1      9     1.00    *                   vcmpeqps	(%rax){1to16}, %zmm1, %k2 {%k3}
+-# CHECK-NEXT:  1      2     1.00                        vcmpeqsd	%xmm0, %xmm1, %k2
+-# CHECK-NEXT:  1      9     1.00    *                   vcmpeqsd	(%rax), %xmm1, %k2
+-# CHECK-NEXT:  1      2     1.00                        vcmpeqsd	%xmm0, %xmm1, %k2 {%k3}
+-# CHECK-NEXT:  1      9     1.00    *                   vcmpeqsd	(%rax), %xmm1, %k2 {%k3}
+-# CHECK-NEXT:  1      2     1.00                        vcmpeqss	%xmm0, %xmm1, %k2
+-# CHECK-NEXT:  1      9     1.00    *                   vcmpeqss	(%rax), %xmm1, %k2
+-# CHECK-NEXT:  1      2     1.00                        vcmpeqss	%xmm0, %xmm1, %k2 {%k3}
+-# CHECK-NEXT:  1      9     1.00    *                   vcmpeqss	(%rax), %xmm1, %k2 {%k3}
++# CHECK-NEXT:  1      2     0.50                        vcmpeqsd	%xmm0, %xmm1, %k2
++# CHECK-NEXT:  1      9     0.50    *                   vcmpeqsd	(%rax), %xmm1, %k2
++# CHECK-NEXT:  1      2     0.50                        vcmpeqsd	%xmm0, %xmm1, %k2 {%k3}
++# CHECK-NEXT:  1      9     0.50    *                   vcmpeqsd	(%rax), %xmm1, %k2 {%k3}
++# CHECK-NEXT:  1      2     0.50                        vcmpeqss	%xmm0, %xmm1, %k2
++# CHECK-NEXT:  1      9     0.50    *                   vcmpeqss	(%rax), %xmm1, %k2
++# CHECK-NEXT:  1      2     0.50                        vcmpeqss	%xmm0, %xmm1, %k2 {%k3}
++# CHECK-NEXT:  1      9     0.50    *                   vcmpeqss	(%rax), %xmm1, %k2 {%k3}
+ # CHECK-NEXT:  2      4     1.00                        vcomiss	%xmm16, %xmm17
+ # CHECK-NEXT:  2      11    1.00    *                   vcomiss	(%rax), %xmm17
+ # CHECK-NEXT:  4      4     2.00                        vcvtdq2pd	%ymm16, %zmm19
 @@ -1702,13 +1702,13 @@ vunpcklps         (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
  # CHECK-NEXT:  1      1     0.50                        vpcmpeqq	%zmm0, %zmm1, %k2 {%k3}
  # CHECK-NEXT:  1      8     0.50    *                   vpcmpeqq	(%rax), %zmm1, %k2 {%k3}
@@ -1322,7 +2341,7 @@ index 14b8e5f..26eff09 100644
  # CHECK:      Resource pressure per iteration:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
 -# CHECK-NEXT: 5.33   5.33   5.33    -      -      -      -      -     219.50 1119.00 676.50 351.00 312.50 312.50 17.00 215.67 215.67 215.67 204.67 204.67 204.67 16.50  16.50
-+# CHECK-NEXT: 9.33   9.33   9.33    -      -      -      -      -     221.00 1121.50 679.00 352.50 306.50 306.50 17.00 215.67 215.67 215.67 204.67 204.67 204.67 16.50  16.50
++# CHECK-NEXT: 9.33   9.33   9.33    -      -      -      -      -     217.00 1117.50 679.00 352.50 306.50 306.50 17.00 215.67 215.67 215.67 204.67 204.67 204.67 16.50  16.50
  
  # CHECK:      Resource pressure by instruction:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
@@ -1365,6 +2384,29 @@ index 14b8e5f..26eff09 100644
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vbroadcastf32x4	(%rax), %zmm19
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vbroadcastf32x4	(%rax), %zmm19 {%k1}
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vbroadcastf32x4	(%rax), %zmm19 {%k1} {z}
+@@ -2318,14 +2318,14 @@ vunpcklps         (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqps	%zmm0, %zmm1, %k2 {%k3}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqps	(%rax), %zmm1, %k2 {%k3}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqps	(%rax){1to16}, %zmm1, %k2 {%k3}
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqsd	%xmm0, %xmm1, %k2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqsd	(%rax), %xmm1, %k2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqsd	%xmm0, %xmm1, %k2 {%k3}
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqsd	(%rax), %xmm1, %k2 {%k3}
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqss	%xmm0, %xmm1, %k2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqss	(%rax), %xmm1, %k2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqss	%xmm0, %xmm1, %k2 {%k3}
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqss	(%rax), %xmm1, %k2 {%k3}
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqsd	%xmm0, %xmm1, %k2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqsd	(%rax), %xmm1, %k2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqsd	%xmm0, %xmm1, %k2 {%k3}
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqsd	(%rax), %xmm1, %k2 {%k3}
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqss	%xmm0, %xmm1, %k2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqss	(%rax), %xmm1, %k2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vcmpeqss	%xmm0, %xmm1, %k2 {%k3}
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcmpeqss	(%rax), %xmm1, %k2 {%k3}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vcomiss	%xmm16, %xmm17
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vcomiss	(%rax), %xmm17
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -     2.00   2.00    -      -      -      -      -      -      -      -      -      -      -     vcvtdq2pd	%ymm16, %zmm19
 @@ -2759,13 +2759,13 @@ vunpcklps         (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -     vpcmpeqq	%zmm0, %zmm1, %k2 {%k3}
  # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50   0.50   0.50   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpcmpeqq	(%rax), %zmm1, %k2 {%k3}
@@ -1675,9 +2717,32 @@ index 79f2cb4..b46188a 100644
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -     vpshufhw	$0, %xmm16, %xmm19
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpshufhw	$0, (%rax), %xmm19
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dq.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dq.s
-index 4740080..bd30f28 100644
+index 4740080..c966efc 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dq.s
 +++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-avx512dq.s
+@@ -685,14 +685,14 @@ vxorps            (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
+ # CHECK-NEXT:  1      2     1.00                        vfpclassps	$171, %zmm16, %k1 {%k2}
+ # CHECK-NEXT:  1      9     1.00    *                   vfpclasspsz	$171, (%rax), %k1 {%k2}
+ # CHECK-NEXT:  1      9     1.00    *                   vfpclassps	$171, (%rax){1to16}, %k1 {%k2}
+-# CHECK-NEXT:  1      2     1.00                        vfpclasssd	$171, %xmm16, %k1
+-# CHECK-NEXT:  1      9     1.00    *                   vfpclasssd	$171, (%rax), %k1
+-# CHECK-NEXT:  1      2     1.00                        vfpclasssd	$171, %xmm16, %k1 {%k2}
+-# CHECK-NEXT:  1      9     1.00    *                   vfpclasssd	$171, (%rax), %k1 {%k2}
+-# CHECK-NEXT:  1      2     1.00                        vfpclassss	$171, %xmm16, %k1
+-# CHECK-NEXT:  1      9     1.00    *                   vfpclassss	$171, (%rax), %k1
+-# CHECK-NEXT:  1      2     1.00                        vfpclassss	$171, %xmm16, %k1 {%k2}
+-# CHECK-NEXT:  1      9     1.00    *                   vfpclassss	$171, (%rax), %k1 {%k2}
++# CHECK-NEXT:  1      2     0.50                        vfpclasssd	$171, %xmm16, %k1
++# CHECK-NEXT:  1      9     0.50    *                   vfpclasssd	$171, (%rax), %k1
++# CHECK-NEXT:  1      2     0.50                        vfpclasssd	$171, %xmm16, %k1 {%k2}
++# CHECK-NEXT:  1      9     0.50    *                   vfpclasssd	$171, (%rax), %k1 {%k2}
++# CHECK-NEXT:  1      2     0.50                        vfpclassss	$171, %xmm16, %k1
++# CHECK-NEXT:  1      9     0.50    *                   vfpclassss	$171, (%rax), %k1
++# CHECK-NEXT:  1      2     0.50                        vfpclassss	$171, %xmm16, %k1 {%k2}
++# CHECK-NEXT:  1      9     0.50    *                   vfpclassss	$171, (%rax), %k1 {%k2}
+ # CHECK-NEXT:  1      2     1.00                        vinsertf32x8	$1, %ymm16, %zmm16, %zmm19
+ # CHECK-NEXT:  3      9     1.00    *                   vinsertf32x8	$1, (%rax), %zmm16, %zmm19
+ # CHECK-NEXT:  1      2     1.00                        vinsertf32x8	$1, %ymm16, %zmm16, %zmm19 {%k1}
 @@ -745,8 +745,8 @@ vxorps            (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
  # CHECK-NEXT:  1      8     1.50    *                   vpinsrq	$1, (%rax), %xmm16, %xmm19
  # CHECK-NEXT:  1      0     0.17                        vpmovm2d	%k0, %zmm0
@@ -1694,10 +2759,33 @@ index 4740080..bd30f28 100644
  # CHECK:      Resource pressure per iteration:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
 -# CHECK-NEXT: 0.33   0.33   0.33   2.00   2.00   2.00   2.00    -     86.00  135.00 313.50 312.50 113.50 113.50 10.00  71.33  71.33  71.33  68.00  68.00  68.00  5.00   5.00
-+# CHECK-NEXT: 0.33   0.33   0.33   0.50   0.50   0.50   0.50    -     86.00  135.00 313.50 312.50 113.50 113.50 10.00  71.33  71.33  71.33  68.00  68.00  68.00  5.00   5.00
++# CHECK-NEXT: 0.33   0.33   0.33   0.50   0.50   0.50   0.50    -     82.00  131.00 313.50 312.50 113.50 113.50 10.00  71.33  71.33  71.33  68.00  68.00  68.00  5.00   5.00
  
  # CHECK:      Resource pressure by instruction:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
+@@ -1105,14 +1105,14 @@ vxorps            (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vfpclassps	$171, %zmm16, %k1 {%k2}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfpclasspsz	$171, (%rax), %k1 {%k2}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfpclassps	$171, (%rax){1to16}, %k1 {%k2}
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vfpclasssd	$171, %xmm16, %k1
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfpclasssd	$171, (%rax), %k1
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vfpclasssd	$171, %xmm16, %k1 {%k2}
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfpclasssd	$171, (%rax), %k1 {%k2}
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vfpclassss	$171, %xmm16, %k1
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfpclassss	$171, (%rax), %k1
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vfpclassss	$171, %xmm16, %k1 {%k2}
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfpclassss	$171, (%rax), %k1 {%k2}
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vfpclasssd	$171, %xmm16, %k1
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfpclasssd	$171, (%rax), %k1
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vfpclasssd	$171, %xmm16, %k1 {%k2}
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfpclasssd	$171, (%rax), %k1 {%k2}
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vfpclassss	$171, %xmm16, %k1
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfpclassss	$171, (%rax), %k1
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vfpclassss	$171, %xmm16, %k1 {%k2}
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfpclassss	$171, (%rax), %k1 {%k2}
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vinsertf32x8	$1, %ymm16, %zmm16, %zmm19
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vinsertf32x8	$1, (%rax), %zmm16, %zmm19
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     vinsertf32x8	$1, %ymm16, %zmm16, %zmm19 {%k1}
 @@ -1165,8 +1165,8 @@ vxorps            (%rax){1to16}, %zmm17, %zmm19 {z}{k1}
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -     1.50   1.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vpinsrq	$1, (%rax), %xmm16, %xmm19
  # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     vpmovm2d	%k0, %zmm0
@@ -2171,7 +3259,7 @@ index 1d9272f..c5150da 100644
 +# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     vfnmsub231ss	%xmm0, %xmm1, %xmm2
 +# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     vfnmsub231ss	(%rax), %xmm1, %xmm2
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-lea.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-lea.s
-index d259949..1d2fa08 100644
+index d259949..eb4383a 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-lea.s
 +++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-lea.s
 @@ -170,11 +170,11 @@ lea 1024(%rax, %rbx, 2), %rcx
@@ -2206,7 +3294,7 @@ index d259949..1d2fa08 100644
  # CHECK-NEXT:  2      2     1.00                        leaw	-16, %cx
  # CHECK-NEXT:  1      1     0.33                        leal	-16, %ecx
  # CHECK-NEXT:  1      1     0.33                        leaq	-16, %rcx
-@@ -215,11 +215,11 @@ lea 1024(%rax, %rbx, 2), %rcx
+@@ -215,29 +215,29 @@ lea 1024(%rax, %rbx, 2), %rcx
  # CHECK-NEXT:  1      1     0.33                        leal	-16(,%rbx), %ecx
  # CHECK-NEXT:  1      1     0.33                        leaq	-16(,%rbx), %rcx
  # CHECK-NEXT:  2      2     1.00                        leaw	-16(,%ebx,2), %cx
@@ -2220,9 +3308,39 @@ index d259949..1d2fa08 100644
 +# CHECK-NEXT:  1      1     0.33                        leal	-16(,%rbx,2), %ecx
 +# CHECK-NEXT:  1      1     0.33                        leaq	-16(,%rbx,2), %rcx
  # CHECK-NEXT:  2      2     1.00                        leaw	-16(%eax,%ebx), %cx
- # CHECK-NEXT:  2      2     0.25                        leal	-16(%eax,%ebx), %ecx
- # CHECK-NEXT:  2      2     0.25                        leaq	-16(%eax,%ebx), %rcx
-@@ -260,11 +260,11 @@ lea 1024(%rax, %rbx, 2), %rcx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%eax,%ebx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%eax,%ebx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%eax,%ebx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%eax,%ebx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	-16(%rax,%rbx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%rax,%rbx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%rax,%rbx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%rax,%rbx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%rax,%rbx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	-16(%eax,%ebx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%eax,%ebx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%eax,%ebx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%eax,%ebx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%eax,%ebx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	-16(%rax,%rbx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%rax,%rbx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%rax,%rbx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%rax,%rbx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%rax,%rbx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	-16(%eax,%ebx,2), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%eax,%ebx,2), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%eax,%ebx,2), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%eax,%ebx,2), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%eax,%ebx,2), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	-16(%rax,%rbx,2), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	-16(%rax,%rbx,2), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	-16(%rax,%rbx,2), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	-16(%rax,%rbx,2), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	-16(%rax,%rbx,2), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024, %cx
+ # CHECK-NEXT:  1      1     0.33                        leal	1024, %ecx
+ # CHECK-NEXT:  1      1     0.33                        leaq	1024, %rcx
+@@ -260,29 +260,29 @@ lea 1024(%rax, %rbx, 2), %rcx
  # CHECK-NEXT:  1      1     0.33                        leal	1024(,%rbx), %ecx
  # CHECK-NEXT:  1      1     0.33                        leaq	1024(,%rbx), %rcx
  # CHECK-NEXT:  2      2     1.00                        leaw	1024(,%ebx,2), %cx
@@ -2236,14 +3354,44 @@ index d259949..1d2fa08 100644
 +# CHECK-NEXT:  1      1     0.33                        leal	1024(,%rbx,2), %ecx
 +# CHECK-NEXT:  1      1     0.33                        leaq	1024(,%rbx,2), %rcx
  # CHECK-NEXT:  2      2     1.00                        leaw	1024(%eax,%ebx), %cx
- # CHECK-NEXT:  2      2     0.25                        leal	1024(%eax,%ebx), %ecx
- # CHECK-NEXT:  2      2     0.25                        leaq	1024(%eax,%ebx), %rcx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%eax,%ebx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%eax,%ebx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%eax,%ebx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%eax,%ebx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024(%rax,%rbx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%rax,%rbx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%rax,%rbx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%rax,%rbx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%rax,%rbx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024(%eax,%ebx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%eax,%ebx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%eax,%ebx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%eax,%ebx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%eax,%ebx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024(%rax,%rbx), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%rax,%rbx), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%rax,%rbx), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%rax,%rbx), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%rax,%rbx), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024(%eax,%ebx,2), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%eax,%ebx,2), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%eax,%ebx,2), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%eax,%ebx,2), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%eax,%ebx,2), %rcx
+ # CHECK-NEXT:  2      2     1.00                        leaw	1024(%rax,%rbx,2), %cx
+-# CHECK-NEXT:  2      2     0.25                        leal	1024(%rax,%rbx,2), %ecx
+-# CHECK-NEXT:  2      2     0.25                        leaq	1024(%rax,%rbx,2), %rcx
++# CHECK-NEXT:  2      2     0.50                        leal	1024(%rax,%rbx,2), %ecx
++# CHECK-NEXT:  2      2     0.50                        leaq	1024(%rax,%rbx,2), %rcx
+ 
+ # CHECK:      Resources:
+ # CHECK-NEXT: [0]   - Zn4AGU0
 @@ -311,7 +311,7 @@ lea 1024(%rax, %rbx, 2), %rcx
  
  # CHECK:      Resource pressure per iteration:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
 -# CHECK-NEXT: 16.67  16.67  16.67  55.00  55.00  55.00  55.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
-+# CHECK-NEXT: 22.00  22.00  22.00  51.00  51.00  51.00  51.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
++# CHECK-NEXT: 22.00  22.00  22.00  57.00  57.00  57.00  57.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -
  
  # CHECK:      Resource pressure by instruction:
  # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
@@ -2279,7 +3427,7 @@ index d259949..1d2fa08 100644
  # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16, %cx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16, %ecx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16, %rcx
-@@ -382,11 +382,11 @@ lea 1024(%rax, %rbx, 2), %rcx
+@@ -382,29 +382,29 @@ lea 1024(%rax, %rbx, 2), %rcx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(,%rbx), %ecx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(,%rbx), %rcx
  # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(,%ebx,2), %cx
@@ -2293,9 +3441,39 @@ index d259949..1d2fa08 100644
 +# CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(,%rbx,2), %ecx
 +# CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(,%rbx,2), %rcx
  # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%eax,%ebx), %cx
- # CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx), %ecx
- # CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx), %rcx
-@@ -427,11 +427,11 @@ lea 1024(%rax, %rbx, 2), %rcx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%rax,%rbx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%eax,%ebx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%rax,%rbx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%eax,%ebx,2), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx,2), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx,2), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%eax,%ebx,2), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%eax,%ebx,2), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	-16(%rax,%rbx,2), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx,2), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx,2), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	-16(%rax,%rbx,2), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	-16(%rax,%rbx,2), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024, %cx
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024, %ecx
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024, %rcx
+@@ -427,26 +427,26 @@ lea 1024(%rax, %rbx, 2), %rcx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(,%rbx), %ecx
  # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(,%rbx), %rcx
  # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(,%ebx,2), %cx
@@ -2309,8 +3487,182 @@ index d259949..1d2fa08 100644
 +# CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(,%rbx,2), %ecx
 +# CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(,%rbx,2), %rcx
  # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%eax,%ebx), %cx
- # CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx), %ecx
- # CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx), %rcx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%rax,%rbx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%eax,%ebx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%rax,%rbx), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%eax,%ebx,2), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx,2), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx,2), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%eax,%ebx,2), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%eax,%ebx,2), %rcx
+ # CHECK-NEXT:  -      -      -     1.00   1.00   1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaw	1024(%rax,%rbx,2), %cx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx,2), %ecx
+-# CHECK-NEXT:  -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx,2), %rcx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leal	1024(%rax,%rbx,2), %ecx
++# CHECK-NEXT:  -      -      -     0.50   0.50   0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     leaq	1024(%rax,%rbx,2), %rcx
+diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-sse1.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-sse1.s
+index 767477a..bcdff3a 100644
+--- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-sse1.s
++++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-sse1.s
+@@ -202,10 +202,10 @@ xorps       (%rax), %xmm2
+ # CHECK-NEXT:  1      8     0.50    *                   andnps	(%rax), %xmm2
+ # CHECK-NEXT:  1      1     0.25                        andps	%xmm0, %xmm2
+ # CHECK-NEXT:  1      8     0.50    *                   andps	(%rax), %xmm2
+-# CHECK-NEXT:  1      2     1.00                        cmpeqps	%xmm0, %xmm2
++# CHECK-NEXT:  1      2     0.50                        cmpeqps	%xmm0, %xmm2
+ # CHECK-NEXT:  1      9     0.50    *                   cmpeqps	(%rax), %xmm2
+-# CHECK-NEXT:  1      2     1.00                        cmpeqss	%xmm0, %xmm2
+-# CHECK-NEXT:  1      9     1.00    *                   cmpeqss	(%rax), %xmm2
++# CHECK-NEXT:  1      2     0.50                        cmpeqss	%xmm0, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   cmpeqss	(%rax), %xmm2
+ # CHECK-NEXT:  2      4     1.00                        comiss	%xmm0, %xmm1
+ # CHECK-NEXT:  2      11    1.00    *                   comiss	(%rax), %xmm1
+ # CHECK-NEXT:  1      3     0.50                        cvtpi2ps	%mm0, %xmm2
+@@ -234,12 +234,12 @@ xorps       (%rax), %xmm2
+ # CHECK-NEXT:  1      1     0.50    *      *      U     maskmovq	%mm0, %mm1
+ # CHECK-NEXT:  1      2     0.50                        maxps	%xmm0, %xmm2
+ # CHECK-NEXT:  1      9     0.50    *                   maxps	(%rax), %xmm2
+-# CHECK-NEXT:  1      2     1.00                        maxss	%xmm0, %xmm2
+-# CHECK-NEXT:  1      9     1.00    *                   maxss	(%rax), %xmm2
++# CHECK-NEXT:  1      2     0.50                        maxss	%xmm0, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   maxss	(%rax), %xmm2
+ # CHECK-NEXT:  1      2     0.50                        minps	%xmm0, %xmm2
+ # CHECK-NEXT:  1      9     0.50    *                   minps	(%rax), %xmm2
+-# CHECK-NEXT:  1      2     1.00                        minss	%xmm0, %xmm2
+-# CHECK-NEXT:  1      9     1.00    *                   minss	(%rax), %xmm2
++# CHECK-NEXT:  1      2     0.50                        minss	%xmm0, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   minss	(%rax), %xmm2
+ # CHECK-NEXT:  1      0     0.17                        movaps	%xmm0, %xmm2
+ # CHECK-NEXT:  1      1     1.00           *            movaps	%xmm0, (%rax)
+ # CHECK-NEXT:  1      8     0.50    *                   movaps	(%rax), %xmm2
+@@ -346,7 +346,7 @@ xorps       (%rax), %xmm2
+ 
+ # CHECK:      Resource pressure per iteration:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
+-# CHECK-NEXT: 2.00   2.00   2.00   16.50  16.50  16.50  16.50   -     24.50  66.50  46.00  38.00  33.00  33.00  7.00   22.33  22.33  22.33  19.33  19.33  19.33  4.00   4.00
++# CHECK-NEXT: 2.00   2.00   2.00   16.50  16.50  16.50  16.50   -     21.00  63.00  46.00  38.00  33.00  33.00  7.00   22.33  22.33  22.33  19.33  19.33  19.33  4.00   4.00
+ 
+ # CHECK:      Resource pressure by instruction:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
+@@ -358,10 +358,10 @@ xorps       (%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     andnps	(%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -     andps	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     andps	(%rax), %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     cmpeqps	%xmm0, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     cmpeqps	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     cmpeqps	(%rax), %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     cmpeqss	%xmm0, %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     cmpeqss	(%rax), %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     cmpeqss	%xmm0, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     cmpeqss	(%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     comiss	%xmm0, %xmm1
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     comiss	(%rax), %xmm1
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -     cvtpi2ps	%mm0, %xmm2
+@@ -390,12 +390,12 @@ xorps       (%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -     maskmovq	%mm0, %mm1
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     maxps	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     maxps	(%rax), %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     maxss	%xmm0, %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     maxss	(%rax), %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     maxss	%xmm0, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     maxss	(%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     minps	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     minps	(%rax), %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     minss	%xmm0, %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     minss	(%rax), %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     minss	%xmm0, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     minss	(%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     movaps	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -     0.50   0.50   1.00   0.33   0.33   0.33    -      -      -     0.50   0.50   movaps	%xmm0, (%rax)
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     movaps	(%rax), %xmm2
+diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-sse2.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-sse2.s
+index f9f0246..249ed15 100644
+--- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-sse2.s
++++ b/llvm/test/tools/llvm-mca/X86/Znver4/resources-sse2.s
+@@ -416,10 +416,10 @@ xorpd       (%rax), %xmm2
+ # CHECK-NEXT:  1      1     0.25                        andpd	%xmm0, %xmm2
+ # CHECK-NEXT:  1      8     0.50    *                   andpd	(%rax), %xmm2
+ # CHECK-NEXT:  1      5     0.33    *      *      U     clflush	(%rax)
+-# CHECK-NEXT:  1      2     1.00                        cmpeqpd	%xmm0, %xmm2
++# CHECK-NEXT:  1      2     0.50                        cmpeqpd	%xmm0, %xmm2
+ # CHECK-NEXT:  1      9     0.50    *                   cmpeqpd	(%rax), %xmm2
+-# CHECK-NEXT:  1      2     1.00                        cmpeqsd	%xmm0, %xmm2
+-# CHECK-NEXT:  1      8     0.50    *                   cmpeqsd	(%rax), %xmm2
++# CHECK-NEXT:  1      2     0.50                        cmpeqsd	%xmm0, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   cmpeqsd	(%rax), %xmm2
+ # CHECK-NEXT:  2      4     1.00                        comisd	%xmm0, %xmm1
+ # CHECK-NEXT:  2      11    1.00    *                   comisd	(%rax), %xmm1
+ # CHECK-NEXT:  1      3     0.50                        cvtdq2pd	%xmm0, %xmm2
+@@ -468,13 +468,13 @@ xorpd       (%rax), %xmm2
+ # CHECK-NEXT:  1      1     1.00    *      *      U     maskmovdqu	%xmm0, %xmm1
+ # CHECK-NEXT:  1      2     0.50                        maxpd	%xmm0, %xmm2
+ # CHECK-NEXT:  1      9     0.50    *                   maxpd	(%rax), %xmm2
+-# CHECK-NEXT:  1      2     1.00                        maxsd	%xmm0, %xmm2
+-# CHECK-NEXT:  1      8     0.50    *                   maxsd	(%rax), %xmm2
++# CHECK-NEXT:  1      2     0.50                        maxsd	%xmm0, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   maxsd	(%rax), %xmm2
+ # CHECK-NEXT:  1      1     25.00   *      *      U     mfence
+ # CHECK-NEXT:  1      2     0.50                        minpd	%xmm0, %xmm2
+ # CHECK-NEXT:  1      9     0.50    *                   minpd	(%rax), %xmm2
+-# CHECK-NEXT:  1      2     1.00                        minsd	%xmm0, %xmm2
+-# CHECK-NEXT:  1      8     0.50    *                   minsd	(%rax), %xmm2
++# CHECK-NEXT:  1      2     0.50                        minsd	%xmm0, %xmm2
++# CHECK-NEXT:  1      9     0.50    *                   minsd	(%rax), %xmm2
+ # CHECK-NEXT:  1      0     0.17                        movapd	%xmm0, %xmm2
+ # CHECK-NEXT:  1      1     1.00           *            movapd	%xmm0, (%rax)
+ # CHECK-NEXT:  1      8     0.50    *                   movapd	(%rax), %xmm2
+@@ -702,7 +702,7 @@ xorpd       (%rax), %xmm2
+ 
+ # CHECK:      Resource pressure per iteration:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1]
+-# CHECK-NEXT: 1.00   1.00   1.00   25.00  25.00  25.00  25.00   -     58.25  138.75 79.75  53.25  72.00  72.00  12.00  54.67  54.67  54.67  39.33  39.33  39.33  8.00   8.00
++# CHECK-NEXT: 1.00   1.00   1.00   25.00  25.00  25.00  25.00   -     56.25  136.75 79.75  53.25  72.00  72.00  12.00  54.67  54.67  54.67  39.33  39.33  39.33  8.00   8.00
+ 
+ # CHECK:      Resource pressure by instruction:
+ # CHECK-NEXT: [0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12.0] [12.1] [13]   [14.0] [14.1] [14.2] [15.0] [15.1] [15.2] [16.0] [16.1] Instructions:
+@@ -715,9 +715,9 @@ xorpd       (%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25    -      -      -      -      -      -      -      -      -      -      -     andpd	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.25   0.25   0.25   0.25   0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     andpd	(%rax), %xmm2
+ # CHECK-NEXT: 0.33   0.33   0.33    -      -      -      -      -      -      -      -      -      -      -      -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     clflush	(%rax)
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     cmpeqpd	%xmm0, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     cmpeqpd	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     cmpeqpd	(%rax), %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     cmpeqsd	%xmm0, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     cmpeqsd	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     cmpeqsd	(%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     comisd	%xmm0, %xmm1
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     comisd	(%rax), %xmm1
+@@ -767,12 +767,12 @@ xorpd       (%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -     0.50   0.50   1.00   0.33   0.33   0.33    -      -      -     0.50   0.50   maskmovdqu	%xmm0, %xmm1
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     maxpd	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     maxpd	(%rax), %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     maxsd	%xmm0, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     maxsd	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     maxsd	(%rax), %xmm2
+ # CHECK-NEXT:  -      -      -     25.00  25.00  25.00  25.00   -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     mfence
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     minpd	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     minpd	(%rax), %xmm2
+-# CHECK-NEXT:  -      -      -      -      -      -      -      -     1.00   1.00    -      -      -      -      -      -      -      -      -      -      -      -      -     minsd	%xmm0, %xmm2
++# CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -      -      -      -      -      -      -      -      -      -      -      -     minsd	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -     0.50   0.50    -      -     0.50   0.50    -     0.33   0.33   0.33   0.33   0.33   0.33    -      -     minsd	(%rax), %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -      -     movapd	%xmm0, %xmm2
+ # CHECK-NEXT:  -      -      -      -      -      -      -      -      -      -      -      -     0.50   0.50   1.00   0.33   0.33   0.33    -      -      -     0.50   0.50   movapd	%xmm0, (%rax)
 diff --git a/llvm/test/tools/llvm-mca/X86/Znver4/resources-x86_64.s b/llvm/test/tools/llvm-mca/X86/Znver4/resources-x86_64.s
 index bd2a8d4..24f4233 100644
 --- a/llvm/test/tools/llvm-mca/X86/Znver4/resources-x86_64.s
