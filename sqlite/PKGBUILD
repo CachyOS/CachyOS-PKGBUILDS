@@ -21,6 +21,7 @@ source=(https://www.sqlite.org/2026/sqlite-src-${_srcver}.zip
         license.txt
         git+https://github.com/ClickHouse/ClickBench.git
         https://datasets.clickhouse.com/hits_compatible/hits.csv.gz)
+noextract=('hits.csv.gz')
 # upstream now switched to sha3sums - currently not supported by makepkg
 sha256sums=('253298b330bb5c78035db3334610b7aad3f03f92f6079a667ab22d58e3c91a8f'
             'f45c334b2aa3757769420d6a0144cdcacb84a3d30afcfb11b11ff44c6a87b858'
@@ -83,13 +84,15 @@ SQL
   rm -f oltp.db oltp.db-wal oltp.db-shm
 
   # 2) OLAP workload: ClickHouse ClickBench scripts
-  mv hits.csv ClickBench/sqlite/hits.csv
-
   cd ClickBench/sqlite
   rm -rf mydb
   sed -i '/REGEXP_REPLACE/d' queries.sql
   LLVM_PROFILE_FILE=${PGO_PROFILE_DIR}/_%m_%p.profraw $SQLITE_DIR/sqlite3 mydb <create.sql
-  head -n 5000000 hits.csv >sample.csv
+  # Stop after the PGO sample. Allow gzip's SIGPIPE when head closes the pipe.
+  (
+    set -o pipefail
+    { gzip -dc "$ROOT_DIR/hits.csv.gz" || [[ $? == 141 ]]; } | head -n 5000000 >sample.csv
+  ) || return 1
   LLVM_PROFILE_FILE=${PGO_PROFILE_DIR}/_%m_%p.profraw $SQLITE_DIR/sqlite3 mydb '.import --csv sample.csv hits'
   wc -c mydb
 
