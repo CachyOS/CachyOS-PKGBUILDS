@@ -8,5 +8,7 @@ After=network-online.target nss-lookup.target
 Type=oneshot
 StandardOutput=null
 StandardError=journal
+# Ranking can download about 1 GB, so skip it when NetworkManager says that the connection is metered
+ExecCondition=/usr/bin/sh -c '! busctl --auto-start=no get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager Metered 2>/dev/null | grep -qx "u [13]"'
 ExecStart=/usr/bin/cachyos-rate-mirrors
 IPAccounting=yes
